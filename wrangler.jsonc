@@ -1,0 +1,10 @@
+{
+  "name": "svyaz-test",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
+  "d1_databases": [{ "binding": "DB", "database_name": "svyaz-test-db", "migrations_dir": "migrations","database_id": "2b85db84-a34a-4ade-8b5f-4dfe2a0e5fe4" }],
+  "triggers": {"crons": ["*/1 * * * *"]},
+  "observability": {"enabled": false}
+}
