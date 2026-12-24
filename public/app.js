@@ -209,16 +209,58 @@ function searchSnippet(body,q){const term=q.match(/[\p{L}\p{N}]+/u)?.[0]||q;cons
 async function runChatSearch(q,seq,contact){const area=$('chat-search-results');try{const d=await searchByProtection(contact,q,seq);if(seq!==chatSearchSeq||active!==contact)return;area.replaceChildren();if(d.local)area.append(node('small','Поиск выполнен на устройстве. Проверено сообщений: '+d.scanned+(d.unavailable?'; недоступно: '+d.unavailable:'')+(d.limited?'; показаны последние совпадения в пределах 4000 сообщений.':'') ,'search-count'));if(!d.results.length){area.append(node('p','В доступной истории ничего не найдено','pending'));return;}area.append(node('p','Найдено: '+d.results.length+(d.results.length===100?' (последние 100)':''),'search-count'));for(const m of d.results){if(m.contact!==contact)continue;const button=node('button',undefined,'home-search-result');button.type='button';const head=node('strong',m.direction==='out'?'Ты':(m.name||'Собеседник'));const time=node('small',new Date(m.created).toLocaleString('ru-RU'));if(m.e2eeDisplay==='verified'){const indicator=node('span',undefined,'message-lock');indicator.title='Сообщение расшифровано проверенным ключом';indicator.setAttribute('aria-label',indicator.title);indicator.append(uiIcon('lock',13));time.append(' · ',indicator);}button.append(head,time,node('span',searchSnippet(m.body,q),'search-snippet'));button.onclick=()=>{modal('Найденное сообщение',node('small',new Date(m.created).toLocaleString('ru-RU')),node('p',m.body,'full-search-message'),btn('Закрыть',()=>modalBack(),'primary'));};area.append(button);}}catch(e){if(seq===chatSearchSeq&&active===contact)area.replaceChildren(node('p',e.message,'error'));}}
 function scheduleChatSearch(immediate=false){clearTimeout(chatSearchTimer);const q=$('chat-search-input').value.trim(),seq=++chatSearchSeq,contact=active;if(!q||!contact){$('chat-search-results').hidden=true;$('chat').classList.remove('chat-searching');return;}$('chat-search-results').hidden=false;$('chat').classList.add('chat-searching');$('chat-search-results').replaceChildren(node('p','Ищем…','pending'));if(immediate)void runChatSearch(q,seq,contact);else chatSearchTimer=setTimeout(()=>void runChatSearch(q,seq,contact),350);}
 
+// Measure the real textarea, using its current width/font (including wrapped lines).
+// Only the input grows; the flex message list still owns the remaining viewport.
+const composerMaxLines=6;
+let composerResizeFrame=0,composerComposing=false;
+function resizeComposerInput(){
+ const field=$('message'),area=$('messages');if(!field||!field.getClientRects().length)return;
+ const css=window.getComputedStyle(field),px=v=>Number.parseFloat(v)||0;
+ const line=px(css.lineHeight)||Math.max(16,px(css.fontSize)*1.35),padding=px(css.paddingTop)+px(css.paddingBottom),border=px(css.borderTopWidth)+px(css.borderBottomWidth);
+ const min=Math.ceil(Math.max(px(css.minHeight),line+padding+border));
+ const vv=window.visualViewport,visible=vv&&Math.abs(vv.scale-1)<=.02&&vv.height>=100?vv.height:window.innerHeight;
+ const cap=Math.max(min,Math.min(Math.ceil(line*composerMaxLines+padding+border),visible>0?Math.floor(visible*.42):Infinity));
+ const before=field.offsetHeight,previousScroll=field.scrollTop;
+ const near=area&&area.scrollHeight-area.clientHeight-area.scrollTop<120;
+ field.style.overflowY='hidden';field.style.height=min+'px';
+ const needed=Math.max(min,Math.ceil(field.scrollHeight+border)),target=field.value?Math.min(cap,needed):min;
+ field.style.height=target+'px';
+ field.style.overflowY=needed>target&&field.value?'auto':'hidden';
+ if(field.style.overflowY==='auto'){
+  field.scrollTop=document.activeElement===field&&field.selectionStart===field.value.length&&field.selectionEnd===field.value.length?field.scrollHeight:previousScroll;
+ }else field.scrollTop=0;
+ if(area&&near&&field.offsetHeight!==before)area.scrollTop=area.scrollHeight;
+}
+function queueComposerResize(){
+ if(composerResizeFrame)return;
+ composerResizeFrame=requestAnimationFrame(()=>{composerResizeFrame=0;resizeComposerInput();});
+}
+function setComposerText(value){$('message').value=value;resizeComposerInput();}
+$('message').addEventListener('input',resizeComposerInput);
+$('message').addEventListener('compositionstart',()=>{composerComposing=true;});
+$('message').addEventListener('compositionend',()=>{composerComposing=false;queueComposerResize();});
+// Recalculate after the textarea reappears (return from search/recording or a
+// hidden chat) and after width changes, without observing its own height changes.
+if(typeof ResizeObserver==='function'){
+ let composerWidth=-1;
+ const observer=new ResizeObserver(entries=>{
+  const width=entries[0]?.contentRect?.width;if(width===undefined||width===composerWidth)return;
+  composerWidth=width;if(width>0)queueComposerResize();
+ });
+ observer.observe($('message'));
+}
+document.fonts?.ready.then(queueComposerResize).catch(()=>{});
+
 // Keep the mobile chat inside the visual viewport when a soft keyboard opens.
 let viewportHeight=0,viewportTop=0,viewportFrame=0,viewportScrollLatest=false;
 function scrollLatest(){const area=$('messages');if(area&&$('app').classList.contains('chat-open'))area.scrollTop=area.scrollHeight;}
 function syncViewport(forceLatest=false){const app=$('app'),area=$('messages');if(!app||app.hidden||!window.matchMedia('(max-width:680px)').matches){document.documentElement.style.removeProperty('--app-vh');document.documentElement.style.removeProperty('--app-vtop');app?.classList.remove('keyboard-open');return;}const vv=window.visualViewport;if(vv&&Math.abs(vv.scale-1)>.02)return;const height=Math.round(vv?.height||window.innerHeight),top=Math.max(0,Math.round(vv?.offsetTop||0));if(height<100)return;const changed=height!==viewportHeight||top!==viewportTop;const near=area.scrollHeight-area.clientHeight-area.scrollTop<120;const composing=document.activeElement===$('message');if(changed||forceLatest){viewportScrollLatest=viewportScrollLatest||forceLatest||near||composing;viewportHeight=height;viewportTop=top;document.documentElement.style.setProperty('--app-vh',height+'px');document.documentElement.style.setProperty('--app-vtop',top+'px');app.classList.toggle('keyboard-open',composing&&(window.innerHeight-height>70||top>20));if(viewportFrame)cancelAnimationFrame(viewportFrame);viewportFrame=requestAnimationFrame(()=>{viewportFrame=0;if(viewportScrollLatest)scrollLatest();viewportScrollLatest=false;});}}
-const adjustViewport=()=>syncViewport();
-window.addEventListener('resize',adjustViewport,{passive:true});window.addEventListener('pageshow',adjustViewport,{passive:true});window.visualViewport?.addEventListener('resize',adjustViewport,{passive:true});window.visualViewport?.addEventListener('scroll',adjustViewport,{passive:true});
-$('message').addEventListener('focus',()=>{syncViewport(true);setTimeout(()=>syncViewport(true),180);});
-$('message').addEventListener('blur',()=>{syncViewport();setTimeout(()=>syncViewport(),180);});
+const adjustViewport=()=>{syncViewport();queueComposerResize();};
+window.addEventListener('resize',adjustViewport,{passive:true});window.addEventListener('orientationchange',adjustViewport,{passive:true});window.addEventListener('pageshow',adjustViewport,{passive:true});window.visualViewport?.addEventListener('resize',adjustViewport,{passive:true});window.visualViewport?.addEventListener('scroll',adjustViewport,{passive:true});
+$('message').addEventListener('focus',()=>{syncViewport(true);resizeComposerInput();setTimeout(()=>{syncViewport(true);queueComposerResize();},180);});
+$('message').addEventListener('blur',()=>{composerComposing=false;syncViewport();queueComposerResize();setTimeout(adjustViewport,180);});
 
-function show(name){for(const i of ['login','setup','app'])$(i).hidden=i!==name;document.body.classList.toggle('svyaz-app-open',name==='app');if(name==='app'){viewportHeight=0;viewportTop=0;syncViewport();}else{syncViewport();}}
+function show(name){resetGroupsMvp();if(name==='app')void probeGroupsMvp();for(const i of ['login','setup','app'])$(i).hidden=i!==name;document.body.classList.toggle('svyaz-app-open',name==='app');if(name==='app'){viewportHeight=0;viewportTop=0;syncViewport();}else{syncViewport();}}
 function toast(text){$('toast').textContent=text;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,3200);}
 function status(ok){$('dot').classList.toggle('ok',ok);$('status').textContent=ok?'Твой сервер на связи':'Нет связи с твоим сервером';}
 function node(tag,text,cl){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cl)e.className=cl;return e;}
@@ -249,6 +291,7 @@ function closeModal(){
  clearModalHistory();cleanupMediaModal();const dialog=$('modal');if(dialog.open)dialog.close();$('modal-body').replaceChildren();
 }
 function modalBack(){
+ if(typeof groupsMvpOpen==='function'&&groupsMvpOpen()){groupsMvpScreen++;clearTimeout(groupsMvpTimer);}
  const dialog=$('modal');if(!dialog.open)return;if(['Отправить вложение','Фото'].includes($('modal-title').textContent)){closeModal();return;}
  const previous=modalHistory.pop();if(!previous){closeModal();return;}
  cleanupMediaModal();renderModalScreen(previous.title,previous.children,previous.scroll);
@@ -333,7 +376,7 @@ async function showAgentConfig(provider){const info=agentInfo[provider];if(!info
 function hideGptSecrets(text){return String(text).replace(/\b(?:sk-|xai-|AIza|AQ\.)[A-Za-z0-9_.-]{16,}/g,'[API-ключ скрыт]').replace(/#(?:key|invite|join)=[^\s]+/gi,'#[секретная ссылка скрыта]').replace(/\bBearer\s+[A-Za-z0-9._~-]{16,}/gi,'Bearer [ключ скрыт]');}
 function gptContextText(value){const text=hideGptSecrets(value);return text.length>900?text.slice(0,900)+'… [сокращено]':text;}
 async function buildGptHistory(contact,requestId,prompt){const data=await api('gpt-context',{contact,prompt}),groups=new Map(),recent=data.recent||[],matches=data.matches||[];for(const m of [...recent,...matches]){let group=groups.get(m.contact);if(!group){group=new Map();groups.set(m.contact,group);}if(!group.has(m.id))group.set(m.id,m);}const decorated=new Map();await Promise.all([...groups].map(async ([cid,group])=>{const rows=await decorateE2eeMessages(cid,[...group.values()]);for(const m of rows)decorated.set(cid+'/'+m.id,m);}));const context={total:data.total??0,chats:data.chats??0,includedChats:0,unavailable:0,shortened:0,entries:[]};const used=new Set(),usedChats=new Set(),firstByChat=new Set();const currentChat=(contacts.find(x=>x.id===contact)?.name||'Контакт').slice(0,85);const numbering=new Map();for(const [cid] of groups){const label=contacts.find(c=>c.id===cid)?.name||'Контакт';const same=contacts.filter(c=>c.name===label);numbering.set(cid,same.length>1?label.slice(0,70)+' ('+(same.findIndex(c=>c.id===cid)+1)+')':label.slice(0,85));}const take=m=>{const tag=m.contact+'/'+m.id;if(used.has(tag))return;used.add(tag);const actual=decorated.get(tag);if(!actual||actual.e2eeDisplay==='unavailable'){context.unavailable++;return;}const original=actual.displayBody??actual.body;if(typeof original!=='string')return;const cleaned=gptContextText(original);if(!cleaned.trim())return;const entry={chat:numbering.get(m.contact)||'Контакт',speaker:m.direction==='out'?'Я':'Собеседник',time:m.created,text:cleaned};if(m.contact===contact)entry.current=true;context.entries.push(entry);if(new TextEncoder().encode(JSON.stringify({contact,id:requestId,prompt,currentChat,context})).length>22800||new TextEncoder().encode(JSON.stringify(context)).length>20200){context.entries.pop();return;}usedChats.add(m.contact);if(cleaned.includes('[сокращено]')||original.length>=1800)context.shortened++;};for(const m of recent){if(!firstByChat.has(m.contact)){firstByChat.add(m.contact);take(m);}}for(const m of matches)take(m);for(const m of recent.filter(x=>x.contact===contact).slice(0,12))take(m);for(const m of recent)take(m);context.includedChats=usedChats.size;context.entries.sort((a,b)=>a.time-b.time);return {context,currentChat};}
-async function showGptRequest(text,contact){const provider=providerFor(text),info=agentInfo[provider];if(!info)return;const prompt=gptPrompt(text),title='Спросить '+info.name;if(!prompt||prompt.length>3000){toast('После @'+provider+' напиши вопрос до 3000 символов');return;}const c=contacts.find(x=>x.id===contact);if(!c?.peer)return;modal(title,node('p','Проверяем настройки…'));const d=await api(provider==='gpt'?'gpt-config':'agent-config?provider='+encodeURIComponent(provider));if(!$('modal').open||$('modal-title').textContent!==title)return;if(!d.configured){modal(title,node('p','Добавь личный API-ключ '+info.name+' в профиле. Сообщение пока не отправлено.'),btn('Настроить '+info.name,()=>showAgentConfig(provider),'primary'));return;}const progress=node('small',''),result=node('textarea',undefined,'gpt-preview');result.rows=5;result.maxLength=3500;result.hidden=true;result.setAttribute('aria-label','Ответ '+info.name+' для проверки и редактирования');const sessionKey=key;let requestId=id(),questionId=id(),answerId=id(),wireQuestion=null,wireAnswer=null,called=false,questionSent=false,questionDelivered=false,answerReady=false;const send=btn('Отправить вопрос и ответ в чат',async()=>{if(busy||key!==sessionKey||!answerReady)return;if(!result.value.trim()){toast('Ответ пуст');return;}busy=true;try{if(!wireQuestion)wireQuestion=await prepareE2eeText(contact,questionId,text);if(!wireAnswer)wireAnswer=await prepareE2eeText(contact,answerId,agentLabel(provider,me,result.value.trim()));result.readOnly=true;progress.textContent='Отправляем вопрос и проверенный ответ…';if(!questionSent){questionDelivered=(await api('send',{contact,id:questionId,text:wireQuestion})).delivered;questionSent=true;}const answerDelivered=(await api('send',{contact,id:answerId,text:wireAnswer})).delivered;if(active===contact&&$('message').value.trim()===text)$('message').value='';if(progress.isConnected)closeModal();await refresh();if(active===contact)scrollLatest();toast(questionDelivered&&answerDelivered?'Ответ '+info.name+' отправлен':'Вопрос и ответ сохранены; доставка в очереди');}catch(e){progress.textContent=e.message;send.textContent='Повторить отправку';}finally{busy=false;}},'primary');send.hidden=true;const copyAnswer=btn('Скопировать ответ',()=>copy(result.value));copyAnswer.hidden=true;const generate=btn('Спросить '+info.name+' с историей всех чатов',async()=>{if(busy||called||key!==sessionKey)return;busy=true;try{progress.textContent='Собираем доступную историю на твоём сервере…';const history=await buildGptHistory(contact,requestId,prompt);if(key!==sessionKey||!progress.isConnected)return;const n=history.context;progress.textContent='В запрос войдёт '+n.entries.length+' из '+n.total+' текстовых сообщений; чатов '+n.includedChats+' из '+n.chats+'.'+(n.unavailable?' Недоступно для расшифровки: '+n.unavailable+'.':'');called=true;generate.hidden=true;const reply=await api(provider==='gpt'?'gpt':'agent',{contact,id:requestId,prompt,...history,...(provider==='gpt'?{}:{provider})});if(key!==sessionKey||!progress.isConnected){toast('Агент ответил, но окно закрыто. В переписку ничего не отправлено.');return;}result.value=reply.answer;result.hidden=false;send.hidden=false;copyAnswer.hidden=false;answerReady=true;progress.textContent+=' Проверь ответ перед отправкой: сейчас его видишь только ты.';}catch(e){progress.textContent=e.message;if(called)generate.hidden=true;}finally{busy=false;}},'primary');modal(title,node('small','Собеседник: '+(c.name||'Контакт')),node('p',prompt,'gpt-preview'),node('small','При запросе '+info.service+' получит доступные фрагменты истории всех твоих чатов, включая расшифрованный текст на этом устройстве. Учитываются последние и подходящие по словам сообщения в ограниченном объёме. Запрос расходует твой API-лимит. Вопрос и ответ пока не уйдут собеседнику: сначала проверь ответ.'),node('small','Осталось запросов сегодня: '+Math.max(0,d.limit-d.used)),generate,progress,result,send,copyAnswer,btn('Закрыть',()=>modalBack()));}
+async function showGptRequest(text,contact){const provider=providerFor(text),info=agentInfo[provider];if(!info)return;const prompt=gptPrompt(text),title='Спросить '+info.name;if(!prompt||prompt.length>3000){toast('После @'+provider+' напиши вопрос до 3000 символов');return;}const c=contacts.find(x=>x.id===contact);if(!c?.peer)return;modal(title,node('p','Проверяем настройки…'));const d=await api(provider==='gpt'?'gpt-config':'agent-config?provider='+encodeURIComponent(provider));if(!$('modal').open||$('modal-title').textContent!==title)return;if(!d.configured){modal(title,node('p','Добавь личный API-ключ '+info.name+' в профиле. Сообщение пока не отправлено.'),btn('Настроить '+info.name,()=>showAgentConfig(provider),'primary'));return;}const progress=node('small',''),result=node('textarea',undefined,'gpt-preview');result.rows=5;result.maxLength=3500;result.hidden=true;result.setAttribute('aria-label','Ответ '+info.name+' для проверки и редактирования');const sessionKey=key;let requestId=id(),questionId=id(),answerId=id(),wireQuestion=null,wireAnswer=null,called=false,questionSent=false,questionDelivered=false,answerReady=false;const send=btn('Отправить вопрос и ответ в чат',async()=>{if(busy||key!==sessionKey||!answerReady)return;if(!result.value.trim()){toast('Ответ пуст');return;}busy=true;try{if(!wireQuestion)wireQuestion=await prepareE2eeText(contact,questionId,text);if(!wireAnswer)wireAnswer=await prepareE2eeText(contact,answerId,agentLabel(provider,me,result.value.trim()));result.readOnly=true;progress.textContent='Отправляем вопрос и проверенный ответ…';if(!questionSent){questionDelivered=(await api('send',{contact,id:questionId,text:wireQuestion})).delivered;questionSent=true;}const answerDelivered=(await api('send',{contact,id:answerId,text:wireAnswer})).delivered;if(active===contact&&$('message').value.trim()===text)setComposerText('');if(progress.isConnected)closeModal();await refresh();if(active===contact)scrollLatest();toast(questionDelivered&&answerDelivered?'Ответ '+info.name+' отправлен':'Вопрос и ответ сохранены; доставка в очереди');}catch(e){progress.textContent=e.message;send.textContent='Повторить отправку';}finally{busy=false;}},'primary');send.hidden=true;const copyAnswer=btn('Скопировать ответ',()=>copy(result.value));copyAnswer.hidden=true;const generate=btn('Спросить '+info.name+' с историей всех чатов',async()=>{if(busy||called||key!==sessionKey)return;busy=true;try{progress.textContent='Собираем доступную историю на твоём сервере…';const history=await buildGptHistory(contact,requestId,prompt);if(key!==sessionKey||!progress.isConnected)return;const n=history.context;progress.textContent='В запрос войдёт '+n.entries.length+' из '+n.total+' текстовых сообщений; чатов '+n.includedChats+' из '+n.chats+'.'+(n.unavailable?' Недоступно для расшифровки: '+n.unavailable+'.':'');called=true;generate.hidden=true;const reply=await api(provider==='gpt'?'gpt':'agent',{contact,id:requestId,prompt,...history,...(provider==='gpt'?{}:{provider})});if(key!==sessionKey||!progress.isConnected){toast('Агент ответил, но окно закрыто. В переписку ничего не отправлено.');return;}result.value=reply.answer;result.hidden=false;send.hidden=false;copyAnswer.hidden=false;answerReady=true;progress.textContent+=' Проверь ответ перед отправкой: сейчас его видишь только ты.';}catch(e){progress.textContent=e.message;if(called)generate.hidden=true;}finally{busy=false;}},'primary');modal(title,node('small','Собеседник: '+(c.name||'Контакт')),node('p',prompt,'gpt-preview'),node('small','При запросе '+info.service+' получит доступные фрагменты истории всех твоих чатов, включая расшифрованный текст на этом устройстве. Учитываются последние и подходящие по словам сообщения в ограниченном объёме. Запрос расходует твой API-лимит. Вопрос и ответ пока не уйдут собеседнику: сначала проверь ответ.'),node('small','Осталось запросов сегодня: '+Math.max(0,d.limit-d.used)),generate,progress,result,send,copyAnswer,btn('Закрыть',()=>modalBack()));}
 
 function profileFields(details){
  const box=node('div',undefined,'profile-fields'),phone=node('input'),email=node('input'),links=node('div',undefined,'profile-links'),entries=[];
@@ -717,6 +760,7 @@ $('login-form').onsubmit=e=>{e.preventDefault();$('login-error').textContent='';
 function setHomeSection(section){
  homeSection=section==='contacts'?'contacts':'chats';
  const isChats=homeSection==='chats';
+ if(typeof groupsMvpEntry!=='undefined'&&groupsMvpEntry)groupsMvpEntry.hidden=!isChats;
  $('nav-chats').setAttribute('aria-pressed',String(isChats));$('nav-contacts').setAttribute('aria-pressed',String(!isChats));
  $('contacts-title').textContent=isChats?'Чаты':'Контакты';
  const search=$('home-search-input');search.placeholder=isChats?'Поиск чатов':'Поиск контактов';search.setAttribute('aria-label',search.placeholder);
@@ -749,7 +793,7 @@ function renderContacts(){
  }
  list.scrollTop=scroll;
 }
-function select(c,open=true){if(active!==c.id){mediaChosenContact=null;cancelInlineRecording();closeMediaViewIfOpen();clearInlineRecordedPlayers();}clearChatSearch();const previousActive=active,previous=chatCache.get(previousActive);if(previousActive&&previousActive!==c.id&&previous?.items.length>400)saveChatCache(previousActive,{...previous,items:previous.items.slice(-400),more:true});active=c.id;renderRecordDraft();renderMediaUploadDraft();$('e2ee-toggle').classList.remove('verified');drawLock($('e2ee-toggle'),false);$('e2ee-toggle').title='Проверяем ключи';const cached=chatCache.get(c.id);if(cached&&cached.tag!==chatTag(c))chatCache.delete(c.id);messages=chatCache.get(c.id)?.items||[];more=chatCache.get(c.id)?.more||false;lastSignature='';setPeerProfile(c);$('peer-status').textContent=c.archived?'Архив · только для чтения':c.peer?'Прямая связь между серверами':'Ожидает принятия';$('composer').hidden=!c.peer||!!c.archived;updateChatCallActions(c);$('chat-search-toggle').hidden=!c.peer;$('chat-menu').hidden=false;void updateE2eeHeader(c);if(open)$('app').classList.add('chat-open');renderContacts();renderMessages(true);if(c.peer){scheduleVisibleRead();void loadMessages().catch(()=>status(false));}}
+function select(c,open=true){if(active!==c.id){mediaChosenContact=null;cancelInlineRecording();closeMediaViewIfOpen();clearInlineRecordedPlayers();}clearChatSearch();const previousActive=active,previous=chatCache.get(previousActive);if(previousActive&&previousActive!==c.id&&previous?.items.length>400)saveChatCache(previousActive,{...previous,items:previous.items.slice(-400),more:true});active=c.id;renderRecordDraft();renderMediaUploadDraft();$('e2ee-toggle').classList.remove('verified');drawLock($('e2ee-toggle'),false);$('e2ee-toggle').title='Проверяем ключи';const cached=chatCache.get(c.id);if(cached&&cached.tag!==chatTag(c))chatCache.delete(c.id);messages=chatCache.get(c.id)?.items||[];more=chatCache.get(c.id)?.more||false;lastSignature='';setPeerProfile(c);$('peer-status').textContent=c.archived?'Архив · только для чтения':c.peer?'Прямая связь между серверами':'Ожидает принятия';$('composer').hidden=!c.peer||!!c.archived;updateChatCallActions(c);$('chat-search-toggle').hidden=!c.peer;$('chat-menu').hidden=false;void updateE2eeHeader(c);if(open)$('app').classList.add('chat-open');resizeComposerInput();renderContacts();renderMessages(true);if(c.peer){scheduleVisibleRead();void loadMessages().catch(()=>status(false));}}
 function renderMessages(force=false){const c=contacts.find(c=>c.id===active);const sig=JSON.stringify([active,messages,more,c?.peer,chatCache.has(active),ownAvatarVersion,c?.profile_version,me,c?.name]);if(!force&&sig===lastSignature)return;lastSignature=sig;const area=$('messages'), near=area.scrollHeight-area.scrollTop-area.clientHeight<120;resetInlinePreviewObserver(true);area.replaceChildren();if(!c||!c.peer){const empty=node('div',undefined,'empty');empty.append(brandCloudElement(),node('h2',c?'Приглашение создано':'Начните общение'),node('p',c?'Передайте ссылку владельцу другого сервера.':'Добавьте контакт по приглашению или отправьте своё.'));if(c)empty.append(btn('Приглашение и QR-код',async()=>{const d=await api('invitation',{id:c.id});modal('Приглашение',node('p','Отправьте эту ссылку контакту. На ней есть установка сервера и подключение к тебе.'),...inviteOptions(d.link));},'primary'));area.append(empty);return;}if(more)area.append(btn('Загрузить предыдущие',async()=>{const contact=active,scrollHeight=area.scrollHeight,scrollTop=area.scrollTop,d=await fetchOlderChat(contact);if(!d||active!==contact||chatCache.get(contact)!==d||currentChatTag(contact)!==d.tag)return;messages=d.items;more=d.more;renderMessages();area.scrollTop=scrollTop+Math.max(0,area.scrollHeight-scrollHeight);},'older'));if(!messages.length){const empty=node('div',undefined,'empty');empty.append(brandCloudElement(),node('h2',chatCache.has(c.id)?'Напишите первое сообщение':'Загружаем переписку…'));area.append(empty);}let day='';for(const m of messages){const d=new Date(m.created),label=d.toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric'});if(label!==day){day=label;area.append(node('div',day,'day'));}const raw=m.displayBody??m.body,agent=!m.media?parseAgentLabel(raw):null;const row=node('div',undefined,'message-row '+m.direction+(agent?' agent-row':''));row.dataset.messageId=m.id;const avatar=agent?aiAvatar(agent.provider):node('span',undefined,'avatar message-avatar');if(!agent){const mine=m.direction==='out',name=mine?me:(c.name||'?');paintAvatar(avatar,(name||'?').slice(0,1).toUpperCase(),mine?null:c.id,mine?ownAvatarVersion:c.profile_version,mine?ownAvatarPresent:!!c.avatar_present);avatar.title=name;}const item=node('div',m.media||agent?undefined:raw,'bubble '+m.direction);if(agent){const label=node('span',agentInfo[agent.provider].name+' · '+(m.direction==='out'?me:(c.name||agent.owner)),'agent-message-name');label.title='Пометка ответа ИИ от владельца сервера';item.append(label,node('span',agent.body,'agent-message-body'));}if(m.media)renderMediaBubble(item,c.id,m);const stamp=node('small',d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})+(m.direction==='out'&&!m.delivered?' · ожидание':''));if(m.direction==='out'&&m.delivered){const tick=node('span',undefined,'delivery-check'+(m.peer_read_at?' read-check':''));if(m.peer_read_at){const when=readReceiptLabel(m.created,m.peer_read_at);tick.title='Прочитано '+new Date(m.peer_read_at).toLocaleString('ru-RU');tick.setAttribute('aria-label',tick.title);const checks=node('span',undefined,'double-check');checks.append(uiIcon('check',13),uiIcon('check',13));tick.append(checks,node('span',when,'read-time'));}else{tick.title='Доставлено, прочтение не подтверждено';tick.setAttribute('aria-label',tick.title);tick.append(uiIcon('check',13));}stamp.append(' · ',tick);}if(!m.media&&m.e2eeDisplay==='verified'){const lock=node('span',undefined,'message-lock');lock.append(uiIcon('lock',13));lock.title='Сообщение расшифровано проверенным ключом';lock.setAttribute('aria-label',lock.title);stamp.prepend(lock);}else if(!m.media&&c?.e2ee_secure&&!m.e2eeDisplay)stamp.prepend(node('span','Открытый текст · ','message-plain'));item.append(stamp);row.append(avatar,item);area.append(row);}if(near||force)area.scrollTop=area.scrollHeight;}
 async function loadMessages(){const current=active;if(!contacts.find(c=>c.id===current)?.peer)return true;const d=await fetchCachedChat(current);if(!d||active!==current||chatCache.get(current)!==d||currentChatTag(current)!==d.tag)return false;messages=d.items;more=d.more;renderMessages();void markRead();return true;}
 
@@ -836,7 +880,7 @@ function invitationEntry(beforeLogin=false){const field=node('input');field.plac
 $('connect').onclick=()=>invitationEntry();$('home-search-input').oninput=filterHomeContacts;$('home-search').onsubmit=e=>{e.preventDefault();filterHomeContacts();};$('clear-search').onclick=clearHomeSearch;$('chat-search-toggle').onclick=toggleChatSearch;$('e2ee-toggle').onclick=()=>void showE2EE();$('chat-search-input').oninput=()=>scheduleChatSearch();$('chat-search-bar').onsubmit=e=>{e.preventDefault();scheduleChatSearch(true);};$('chat-search-close').onclick=()=>{clearChatSearch();void markRead();};$('notification-button').onclick=showNotifications;
 function repoName(raw){const v=raw.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');return /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(v)?v:null;}
 function newerVersion(latest,current){const a=latest.split('.').map(Number),b=current.split('.').map(Number);for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]>b[i];}return false;}
-const CLIENT_VERSION='1.9.16';
+const CLIENT_VERSION='1.9.18';
 // The worker can deploy JS and CSS on different edges momentarily; never rely on an old cached stylesheet.
 let matchingStyleLoad=null;
 function hasMatchingStyles(){try{return getComputedStyle(document.documentElement).getPropertyValue('--svyaz-ui-version').trim()==='svyaz-'+CLIENT_VERSION.replace(/\./g,'-');}catch{return false;}}
@@ -1644,8 +1688,8 @@ const attachmentDraftArea=node('div',undefined,'media-upload-draft');attachmentD
 $('attach-media').onclick=()=>{if(mediaUploadDrafts.has(active)){void openMediaUploadDraft(active).catch(e=>toast(e.message));return;}if(!active||contacts.find(c=>c.id===active)?.e2ee_secure){toast('В защищённом чате вложения пока недоступны');return;}if(mediaUploadBusy){toast('Дождись текущей попытки');return;}mediaChosenContact={contact:active,sessionKey:key};$('media-file').click();};
 $('media-file').onchange=()=>{const file=$('media-file').files?.[0],choice=mediaChosenContact;$('media-file').value='';mediaChosenContact=null;if(file&&choice&&choice.sessionKey===key&&choice.contact===active)showMediaPreview(file,choice.contact).catch(e=>toast(e.message));};
 
-$('composer').onsubmit=async e=>{e.preventDefault();const text=$('message').value.trim(),c=active;if(!text||busy||!c||inlineRecord||recordUpload?.contact===c)return;if(gptMention.test(text)){try{await showGptRequest(text,c);}catch(e){toast(e.message);}return;}busy=true;const messageId=id();$('message').value='';try{const wireText=await prepareE2eeText(c,messageId,text);const d=await api('send',{contact:c,id:messageId,text:wireText});if(!d.delivered)toast('Сохранено, отправим повторно');await refresh();if(active===c)scrollLatest();}catch(e){$('message').value=text;toast(e.message);}finally{busy=false;$('message').focus();}};
-$('message').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('composer').requestSubmit();}};
+$('composer').onsubmit=async e=>{e.preventDefault();const text=$('message').value.trim(),c=active;if(!text||busy||!c||inlineRecord||recordUpload?.contact===c)return;if(gptMention.test(text)){try{await showGptRequest(text,c);}catch(e){toast(e.message);}return;}busy=true;const messageId=id();setComposerText('');try{const wireText=await prepareE2eeText(c,messageId,text);const d=await api('send',{contact:c,id:messageId,text:wireText});if(!d.delivered)toast('Сохранено, отправим повторно');await refresh();if(active===c)scrollLatest();}catch(e){setComposerText(text);toast(e.message);}finally{busy=false;$('message').focus();}};
+$('message').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&!composerComposing&&e.keyCode!==229){e.preventDefault();$('composer').requestSubmit();}};
 $('messages').addEventListener('scroll',scheduleVisibleRead,{passive:true});document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleVisibleRead();});setInterval(pollUpdate,300000);document.addEventListener('visibilitychange',()=>void pollUpdate());setInterval(async()=>{if(key&&me&&!syncTransition&&!document.hidden)try{await api('retry',{});await refresh(false);}catch{}},12000);document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(syncTimer);syncTimer=0;syncDue=0;}else{syncActivity=Date.now();syncIdle=0;void refresh(true);}});document.addEventListener('pointerdown',noteSyncActivity,{passive:true});document.addEventListener('keydown',noteSyncActivity);window.addEventListener('online',()=>void refresh(true));
 function workerOrigin(value){try{const v=value.trim();const u=new URL(v.includes('://')?v:'https://'+v);if(u.protocol!=='https:'||!u.hostname.endsWith('.workers.dev')||u.hostname.split('.').length<4||u.port||u.username||u.password||u.pathname!=='/'||u.search||u.hash)return null;return u.origin;}catch{return null;}}
 function validInvite(link){try{const u=new URL(link);return workerOrigin(u.origin)&&u.pathname==='/'&&!u.search&&/^#invite=[a-f0-9]{32}\.[a-f0-9]{64}$/.test(u.hash)?u.href:null;}catch{return null;}}
@@ -1703,5 +1747,153 @@ async function acceptPending(){const link=sessionStorage.getItem(pendingKey);if(
 function showAbout(){modal('Как работает «Связь»',node('p','«Связь» — децентрализованный мессенджер. У каждого участника свой сервер, переписка хранится на серверах собеседников, без общей базы данных.'),node('p','Вход по личной ссылке или секретному ключу. Контакты добавляются по приглашению, без номера телефона.'),node('p','@gpt, @grok, @claude, @gemini и @deepseek вызывают твоего выбранного ИИ. При явном запросе он учитывает доступные фрагменты всех чатов. Ответ сначала видишь ты; после проверки можешь отправить его собеседнику.'),node('p','Профиль открывается по логотипу. Имя и фото обновляются у подключённых контактов на совместимой версии; данные профиля не зашифрованы сквозным шифрованием.'),node('small','Обычные сообщения и вложения передаются по HTTPS и хранятся на серверах открыто. Для новых текстов можно включить экспериментальное сквозное шифрование: оба собеседника сверяют код ключей. Замочек у сообщения означает успешную расшифровку проверенным ключом. В защищённых чатах вложения пока отключены.'),btn('Понятно',()=>modalBack(),'primary'));}
 $('login-form').after(btn('Как это работает',showAbout,'older'));
 $('login-form').after(btn('У меня есть приглашение',()=>invitationEntry(true),'secondary'));
-const fragment=new URLSearchParams(location.hash.slice(1));if(fragment.has('invite')){const link=validInvite(location.origin+'/#invite='+fragment.get('invite'));if(link)showInvitation(link);else{$('login-error').textContent='Некорректное приглашение';show('login');}}
+// Optional group chat interface. No control is shown unless the owner's server explicitly
+// enables the group routes and the authenticated listing works; personal chats are separate.
+const groupsMvpWarning='Без сквозного шифрования: сервер создателя видит открытые тексты. Удаление участника не удаляет его прошлые копии.';
+let groupsMvpEpoch=0,groupsMvpScreen=0,groupsMvpKey='',groupsMvpEntry=null,groupsMvpDraft=null,groupsMvpInvite=null,groupsMvpTimer=0,groupsMvpBusy=0;
+const groupsMvpCurrent=(epoch,screen)=>epoch===groupsMvpEpoch&&!!key&&key===groupsMvpKey&&me&&screen===groupsMvpScreen;
+function resetGroupsMvp(){clearTimeout(groupsMvpTimer);groupsMvpTimer=0;groupsMvpBusy=0;groupsMvpEpoch++;groupsMvpScreen++;groupsMvpKey=key;groupsMvpEntry?.remove();groupsMvpEntry=null;groupsMvpDraft=null;}
+function groupsMvpDialog(title,...children){clearTimeout(groupsMvpTimer);groupsMvpTimer=0;clearModalHistory();cleanupMediaModal();renderModalScreen(title,children);}
+function groupsMvpOpen(){return $('modal').open&&$('modal-title').textContent.startsWith('Группы');}
+async function groupsMvpCall(op,body,epoch,screen){
+ if(!groupsMvpCurrent(epoch,screen))throw Error('Сеанс изменился');
+ groupsMvpBusy++;
+ try{const data=await api('groups/'+op,body);
+  if(!groupsMvpCurrent(epoch,screen))throw Error('Сеанс изменился');
+  return data;
+ }finally{if(epoch===groupsMvpEpoch)groupsMvpBusy=Math.max(0,groupsMvpBusy-1);}
+}
+function groupsMvpAvatar(input){
+ const file=input.files[0];if(!file)return Promise.resolve(null);
+ if(file.size>8192||!['image/png','image/jpeg'].includes(file.type))return Promise.reject(Error('Аватар JPEG/PNG до 8 КиБ, до 512 × 512'));
+ return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(Error('Не удалось открыть аватар'));r.readAsDataURL(file);});
+}
+function groupsMvpTitleField(value=''){const x=node('input');x.placeholder='Название группы';x.value=value;x.maxLength=120;x.setAttribute('aria-label','Название группы');return x;}
+function groupsMvpAvatarField(){const x=node('input');x.type='file';x.accept='image/png,image/jpeg';x.setAttribute('aria-label','Аватар группы (до 8 КиБ)');return x;}
+function groupsMvpConsent(text){const box=node('label'),check=node('input');check.type='checkbox';box.append(check,node('span',text));return {box,check};}
+function groupsMvpInviteShape(g,recipient,host=null){
+ if(!g||typeof g!=='object'||Array.isArray(g)||Object.keys(g).sort().join(',')!=='contact,expires,group,host,member,nonce,recipient,title,v'||g.v!==3||!/^[0-9a-f]{32}$/.test(g.contact)||g.recipient!==recipient||workerOrigin(recipient)!==recipient||workerOrigin(g.host)!==g.host||g.host===recipient||(host&&g.host!==host)||!/^[0-9a-f]{32}$/.test(g.group)||!/^[0-9a-f]{32}$/.test(g.member)||!/^[0-9a-f]{64}$/.test(g.nonce)||typeof g.title!=='string'||!g.title.trim()||g.title.length>120||!Number.isSafeInteger(g.expires))return null;
+ const {v,contact,host:origin,group,member,nonce,expires,title}=g;return {v,contact,host:origin,group,member,nonce,recipient,expires,title};
+}
+function groupsMvpDecode(raw){
+ try{if(typeof raw!=='string'||raw.length>2000)return null;return groupsMvpInviteShape(JSON.parse(raw),location.origin);}
+ catch{return null;}
+}
+async function probeGroupsMvp(){
+ const epoch=groupsMvpEpoch,screen=groupsMvpScreen;
+ try{const data=await groupsMvpCall('list',{},epoch,screen);if(!Array.isArray(data.hosted)||!Array.isArray(data.memberships))return;
+  if(!groupsMvpEntry){const entry=btn('Группы',()=>groupsMvpList(),'secondary');entry.id='groups-mvp-entry';entry.hidden=typeof homeSection!=='undefined'&&homeSection!=='chats';groupsMvpEntry=entry;$('contacts').before(entry);}
+  if(groupsMvpInvite){const invite=groupsMvpInvite;groupsMvpInvite=null;groupsMvpJoin(invite);}
+ }catch{if(groupsMvpInvite&&groupsMvpCurrent(epoch,screen)){groupsMvpInvite=null;toast('Групповые чаты пока недоступны на твоём сервере.');}}
+}
+async function groupsMvpList(){
+ const epoch=groupsMvpEpoch,screen=++groupsMvpScreen,data=await groupsMvpCall('list',{},epoch,screen);
+ const rows=[...data.hosted,...data.memberships];
+ const list=rows.length?rows.map(g=>btn(g.title+(g.archived?' · архив':g.status&&g.status!=='active'?' · '+g.status:''),()=>groupsMvpView(g.id),'secondary')):[node('small','Пока нет групп')];
+ groupsMvpDialog('Группы',node('p',groupsMvpWarning),btn('Создать группу',()=>groupsMvpCreate(),'primary'),btn('Вступить по приглашению',()=>groupsMvpJoin()),...list);
+}
+function groupsMvpCreate(){
+ const epoch=groupsMvpEpoch,screen=++groupsMvpScreen,title=groupsMvpTitleField(),avatar=groupsMvpAvatarField(),consent=groupsMvpConsent('Понимаю, что группа не защищена сквозным шифрованием.');
+ groupsMvpDialog('Группы · создать',node('p',groupsMvpWarning),title,node('small','Аватар JPEG/PNG до 8 КиБ, до 512 × 512 (необязательно)'),avatar,consent.box,
+  btn('Создать',async()=>{if(!consent.check.checked)throw Error('Подтверди предупреждение');if(!title.value.trim())throw Error('Укажи название');const data=await groupsMvpCall('create',{title:title.value.trim(),avatar:await groupsMvpAvatar(avatar),consent:true},epoch,screen);if(groupsMvpOpen())await groupsMvpView(data.group.id);},'primary'),
+  btn('Список групп',groupsMvpList));
+}
+function groupsMvpJoin(invite=null){
+ const epoch=groupsMvpEpoch,screen=++groupsMvpScreen,field=node('textarea'),consent=groupsMvpConsent('Согласен вступить в группу без сквозного шифрования.'),rejoin=groupsMvpConsent('При повторе согласен заменить точно отклонённую попытку; при новом участии старая история меняется только после успеха.');
+ field.setAttribute('aria-label','Вставить ссылку-приглашение');field.placeholder='Ссылка-приглашение в группу';field.maxLength=3000;
+ function readInvite(){
+  if(invite)return invite;
+  try{const u=new URL(field.value.trim());if(u.origin===location.origin){const raw=new URLSearchParams(u.hash.slice(1)).get('groupJoin');return groupsMvpDecode(raw);}}catch{}
+  return groupsMvpDecode(field.value.trim());
+ }
+ async function decide(accept){const i=readInvite();if(!i||i.expires<=Date.now())throw Error('Приглашение недействительно или уже истекло');if(accept&&!consent.check.checked)throw Error('Подтверди предупреждение');
+  const data=await groupsMvpCall(accept?'accept':'refuse',{invite:i,consent:accept,...(accept?{rejoinConfirm:rejoin.check.checked}:{})},epoch,screen);if(data.status==='rejoin-waiting'){toast(data.warning||'Операция не подтверждена. Старая история сохранена. Повтори эту же ссылку.');return;}if(data.code==='group_unjoined_denied'){toast('Приглашение отклонено. Вставь правильное и подтверди замену отклонённой попытки.');groupsMvpJoin();return;}invite=null;field.value='';if(groupsMvpOpen()){toast('Статус: '+data.status);if(accept&&['active','queued','waiting'].includes(data.status))await groupsMvpView(i.group);else await groupsMvpList();}
+ }
+ groupsMvpDialog('Группы · приглашение',node('p',groupsMvpWarning),invite?node('h3',invite.title):field,consent.box,rejoin.box,btn('Вступить',()=>decide(true),'primary'),btn('Отказаться',()=>decide(false),'danger'),btn('Список групп',groupsMvpList));
+}
+async function groupsMvpView(group,after=null){
+ const epoch=groupsMvpEpoch,screen=++groupsMvpScreen;
+ const request=arg=>groupsMvpCall('state',{group,after:arg},epoch,screen);
+ const latest=after===null;
+ async function readPage(start){let page=await request(start??0),offset=start??0;if(start===null&&page.more){offset=Math.max(page.clearSeq,page.cursor-20);page=await request(offset);}return {page,offset};}
+ let snapshot=await readPage(after),data=snapshot.page;
+ const state=data.group,admin=data.members.some(m=>m.id===data.member&&m.role==='admin'),joined=data.hosted||data.status==='active',canSend=joined&&!state.archived;
+ const children=[node('p',groupsMvpWarning),node('h3',state.title),node('small',(data.hosted?'На твоём сервере':'На сервере создателя')+(state.archived?' · архив':!joined?' · '+data.status:''))];
+ if(state.avatar&&/^data:image\/(png|jpeg);base64,/.test(state.avatar)){const avatar=node('img');avatar.src=state.avatar;avatar.alt='Аватар группы';avatar.width=64;avatar.height=64;children.push(avatar);}
+ const members=node('details');members.append(node('summary','Участники · '+data.members.length),...data.members.map(m=>node('p',m.name+(m.role==='admin'?' · администратор':''))));children.push(members);
+ const eventBox=node('div'),paging=node('div'),pendingStatus=node('small');
+ function paintPage(page,start){
+  eventBox.replaceChildren();paging.replaceChildren();
+  for(const e of page.events){const author=page.members.find(m=>m.id===e.actor)?.name||'Участник';if(e.kind==='message')eventBox.append(sheetCard(node('small',author),node('p',e.body.text)));}
+  if(!eventBox.childNodes.length)eventBox.append(node('small','Сообщений на этой странице нет'));
+  const first=page.events[0]?.seq??page.cursor+1,last=page.events.at(-1)?.seq??start;
+  if(first>page.clearSeq+1&&start>page.clearSeq)paging.append(btn('Предыдущие',()=>groupsMvpView(group,Math.max(page.clearSeq,start-20))));
+  if(page.more)paging.append(btn('Следующие',()=>groupsMvpView(group,last)),btn('Последние',()=>groupsMvpView(group)));
+  pendingStatus.textContent=page.pending?.length?'Очередь: '+page.pending.map(e=>e.kind==='message'?(e.status==='failed'?'Ошибка отправки':'Ожидает доставки'):e.status).join(' · '):'';
+ }
+ paintPage(data,snapshot.offset);children.push(eventBox,paging,pendingStatus);
+ const refresh=async()=>{if(!data.hosted)await groupsMvpCall('sync',{group},epoch,screen);if(groupsMvpOpen())await groupsMvpView(group);};
+ children.push(btn('Обновить сообщения',refresh));
+ async function event(kind,body={},target=null,clientId=id()){const result=await groupsMvpCall('event',{group,clientId,kind,body,target},epoch,screen);toast('Статус: '+(result.status||'сохранено'));return result;}
+ let message=null;if(canSend){message=node('textarea');message.setAttribute('aria-label','Сообщение в группу');message.placeholder='Сообщение…';message.maxLength=2000;message.value=groupsMvpDraft?.group===group?groupsMvpDraft.text:'';
+  message.oninput=()=>{if(!message.value.trim())groupsMvpDraft=null;else if(!groupsMvpDraft||groupsMvpDraft.group!==group||groupsMvpDraft.text!==message.value)groupsMvpDraft={group,text:message.value,id:id()};};
+  children.push(message,btn('Отправить',async()=>{const text=message.value;if(!text.trim())return;if(!groupsMvpDraft||groupsMvpDraft.group!==group||groupsMvpDraft.text!==text)groupsMvpDraft={group,text,id:id()};await event('message',{text},null,groupsMvpDraft.id);groupsMvpDraft=null;if(groupsMvpOpen())await groupsMvpView(group);},'primary'));}
+ if(admin&&canSend){
+  if(data.hosted)children.push(btn('Пригласить участника',()=>groupsMvpInviteScreen(group)));
+  children.push(btn('Название и аватар',()=>groupsMvpEdit(group,state)));
+  const target=node('select');target.setAttribute('aria-label','Участник для управления');const empty=node('option','Выбери участника');empty.value='';target.append(empty,...data.members.filter(m=>m.id!==data.member).map(m=>{const o=node('option',m.name);o.value=m.id;return o;}));
+  children.push(target,btn('Передать роль администратора',async()=>{if(!target.value||!confirm('Передать роль администратора этому участнику?'))return;await event('transfer',{},target.value);if(groupsMvpOpen())await groupsMvpView(group);}),btn('Удалить участника',async()=>{if(!target.value||!confirm('Отозвать доступ? Уже полученные копии останутся.'))return;await event('kick',{},target.value);if(groupsMvpOpen())await groupsMvpView(group);},'danger'));
+ }
+ if(!data.hosted&&!admin&&joined)children.push(btn('Выйти',async()=>{if(!confirm('Выйти из группы?'))return;await event('leave');if(groupsMvpOpen())await groupsMvpList();},'danger'));
+ if(data.hosted&&!state.archived)children.push(btn('Архивировать',async()=>{if(!confirm('Архивировать эту группу?'))return;await event('archive');if(groupsMvpOpen())await groupsMvpView(group);},'danger'));
+ if(data.status==='unsupported')children.push(btn('Повторить после обновления хоста',async()=>{await groupsMvpCall('resume',{group,confirm:true},epoch,screen);if(groupsMvpOpen())await groupsMvpView(group);}));
+ children.push(btn('Очистить у себя',async()=>{if(!confirm('Очистить только своё представление? Другие копии останутся.'))return;await groupsMvpCall('clear',{group,confirm:true},epoch,screen);if(groupsMvpOpen())await groupsMvpView(group);},'danger'),btn('Список групп',groupsMvpList));
+ groupsMvpDialog('Группы · чат',...children);
+ // Group state is deliberately independent of the personal /api/sync invalidation token.
+ // A visible group polls at a bounded cadence; remote work uses server-side lease/backoff.
+ const metadata=d=>JSON.stringify([d.group,d.status,d.role,d.members,d.member]);
+ function schedule(){if(groupsMvpCurrent(epoch,screen)&&groupsMvpOpen())groupsMvpTimer=setTimeout(poll,10000);}
+ async function poll(){
+  groupsMvpTimer=0;if(!groupsMvpCurrent(epoch,screen)||!groupsMvpOpen())return;
+  if(document.hidden||groupsMvpBusy){schedule();return;}
+  try{
+   if(!data.hosted&&['active','joining','leaving'].includes(data.status))await groupsMvpCall('poll',{group},epoch,screen);
+   if(groupsMvpBusy||!groupsMvpOpen())return;
+   const next=await readPage(latest?null:snapshot.offset);
+   if(groupsMvpBusy||!groupsMvpOpen())return;
+   if(metadata(next.page)!==metadata(data)){
+    if(message?.value.trim()&&(!groupsMvpDraft||groupsMvpDraft.group!==group||groupsMvpDraft.text!==message.value))groupsMvpDraft={group,text:message.value,id:id()};
+    await groupsMvpView(group,latest?null:snapshot.offset);return;
+   }
+   if(JSON.stringify(next)!==JSON.stringify(snapshot)){snapshot=next;data=next.page;paintPage(data,snapshot.offset);}
+  }catch{/* next visible poll or explicit refresh; no synthetic success */}
+  finally{schedule();}
+ }
+ schedule();
+}
+function groupsMvpEdit(group,state){const epoch=groupsMvpEpoch,screen=++groupsMvpScreen,title=groupsMvpTitleField(state.title),avatar=groupsMvpAvatarField();
+ groupsMvpDialog('Группы · настройки',title,avatar,btn('Сохранить',async()=>{await groupsMvpCall('event',{group,clientId:id(),kind:'update',body:{title:title.value.trim(),avatar:await groupsMvpAvatar(avatar)||state.avatar}},epoch,screen);if(groupsMvpOpen())await groupsMvpView(group);},'primary'),btn('Открыть чат',()=>groupsMvpView(group)));}
+function groupsMvpInviteScreen(group){
+ const epoch=groupsMvpEpoch,screen=++groupsMvpScreen,contact=node('select');
+ contact.setAttribute('aria-label','Кого пригласить');const blank=node('option','Выбери контакт');blank.value='';contact.append(blank,...contacts.filter(c=>c.peer&&!c.archived).map(c=>{const o=node('option',c.name||'Контакт');o.value=c.id;return o;}));
+ groupsMvpDialog('Группы · пригласить',node('p','Приглашение одноразовое и действует сутки. Отправь его только выбранному контакту.'),contact,
+  btn('Создать приглашение',async()=>{if(!contact.value)throw Error('Выбери контакт');const selected=contacts.find(c=>c.id===contact.value&&c.peer&&!c.archived),data=await groupsMvpCall('invite',{group,contact:contact.value},epoch,screen);if(!groupsMvpOpen())return;
+   const invite=selected&&groupsMvpInviteShape(data.invite,selected.peer,location.origin);if(!invite||invite.contact!==selected.id||invite.group!==group)throw Error('Некорректное приглашение или адрес получателя');
+   const link=invite.recipient+'/#groupJoin='+encodeURIComponent(JSON.stringify(invite));groupsMvpDialog('Группы · ссылка',node('p','Скопируй ссылку и отправь её только этому контакту.'),...linkBox(link),btn('Открыть чат',()=>groupsMvpView(group)));
+  },'primary'),btn('Открыть чат',()=>groupsMvpView(group)));
+}
+
+function readGroupsMvpFragment(fragment){
+ if(!fragment.has('groupJoin'))return false;
+ groupsMvpInvite=[...fragment.keys()].length===1?groupsMvpDecode(fragment.get('groupJoin')):null;
+ for(const k of [...fragment.keys()])fragment.delete(k);
+ history.replaceState(null,'',location.pathname);
+ if(!groupsMvpInvite){if(key&&me)toast('Некорректное приглашение в группу.');else $('login-error').textContent='Некорректное приглашение в группу.';return true;}
+ if(groupsMvpEntry&&key&&key===groupsMvpKey&&me){const invite=groupsMvpInvite;groupsMvpInvite=null;groupsMvpJoin(invite);}
+ else if(key&&me){void probeGroupsMvp();}
+ else $('login-error').textContent='После входа можно принять приглашение в группу.';
+ return true;
+}
+window.addEventListener('hashchange',()=>readGroupsMvpFragment(new URLSearchParams(location.hash.slice(1))));
+const fragment=new URLSearchParams(location.hash.slice(1));readGroupsMvpFragment(fragment);if(fragment.has('invite')){const link=validInvite(location.origin+'/#invite='+fragment.get('invite'));if(link)showInvitation(link);else{$('login-error').textContent='Некорректное приглашение';show('login');}}
 else{if(fragment.has('join')){const link=validInvite(fragment.get('join'));if(link&&new URL(link).origin!==location.origin){sessionStorage.setItem(pendingKey,link);$('login-error').textContent='После входа контакт будет подключён автоматически.';}else{$('login-error').textContent='Некорректное приглашение.';}history.replaceState(null,'',location.pathname);}if(fragment.has('key')){const k=fragment.get('key');history.replaceState(null,'',location.pathname);login(k);}else{const stored=localStorage.getItem('svyaz-key');if(stored)login(stored);}}
