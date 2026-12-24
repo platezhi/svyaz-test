@@ -19,14 +19,14 @@ class Stream{
 function harness(){
  const timers=new Map(),requests=[],toasts=[],pcs=[],captures=[],localStreams=[],elements=[];
  const headerElements=Object.fromEntries(['chat-call-actions','chat-call-audio','chat-call-video'].map(i=>[i,{}]));
- let refreshes=0,nextTimer=1,playBlocked=false,captureOverride=null,signalCode=null,gathering='complete',localSDP=SDP,pollEvents=[];
+ let historyClock=1000,refreshes=0,nextTimer=1,playBlocked=false,captureOverride=null,signalCode=null,gathering='complete',localSDP=SDP,pollEvents=[];
  const schedule=(fn,ms)=>{const id=nextTimer++;timers.set(id,{fn,ms});return id;},clear=id=>timers.delete(id);
  function element(tag,text,cl){
   const el={tag,textContent:text??'',cl,hidden:false,children:[],attributes:{},classList:{toggle(){}},playCalls:0,append(...x){this.children.push(...x);},prepend(x){this.children.unshift(x);},setAttribute(k,v){this.attributes[k]=v;},remove(){this.removed=true;},replaceWith(x){this.replacement=x;},addEventListener(){},showModal(){this.open=true;},close(){this.open=false;},pause(){this.paused=true;},play(){this.playCalls++;if(playBlocked&&this.cl==='call-remote')return Promise.reject(Object.assign(Error('synthetic 192.0.2.55 secret SDP'),{name:'NotAllowedError'}));return Promise.resolve();}};
   elements.push(el);return el;
  }
  const node=(...a)=>element(...a),btn=(text,fn,cl)=>{const e=element('button',text,cl);e.onclick=fn;return e;};
- const document={hidden:false,body:element('body'),addEventListener(){}},window={RTCPeerConnection:true,addEventListener(){}};
+ const docListeners={},document={hidden:false,body:element('body'),addEventListener(name,fn){docListeners[name]=fn;}},window={RTCPeerConnection:true,performance:{now:()=>historyClock},addEventListener(){}};
  class PC{
   constructor(config){this.config=config;this.iceGatheringState=gathering;this.connectionState='new';this.signalingState='stable';this.listeners=new Map();this.transceivers=[{receiver:{track:new Track('video')},direction:'recvonly'}];this.tracks=[];pcs.push(this);}
   addTrack(t){this.tracks.push(t);}getTransceivers(){return this.transceivers;}
@@ -40,7 +40,7 @@ function harness(){
  const fetch=async(path,init)=>{const data=init.body?JSON.parse(init.body):undefined;requests.push({path,data});if(path==='/api/call-send'&&signalCode)return Response.json({error:'raw SDP 192.0.2.55',call_code:signalCode},{status:502});if(path==='/api/call-events')return Response.json({events:pollEvents});return Response.json({ok:true});};
  const run=new Function('key','me','contacts','id','node','btn','document','window','navigator','RTCPeerConnection','MediaStream','fetch','setTimeout','clearTimeout','setInterval','clearInterval','toast','closeModal','contactProfileAvatar','refreshCallUsage','inlineRecord','syncTransition','syncSession','refresh','$','active',vars+headerBlock+block+'\nreturn {startCall,incomingCall,processCallEvents,pollCalls,endCall,resetCalls,current:()=>currentCall,diagnostic:()=>lastCallDiagnostic,epoch:()=>callEpoch,limits:CALL_LIMITS,seen:seenCallEvents,setRecorder:v=>inlineRecord=v,setSyncTransition:v=>syncTransition=v,changeSyncSession:()=>++syncSession,addContact:c=>contacts.push(c),setActive:v=>active=v,updateChatCallActions};');
  const api=run('synthetic','Fixture',[contact],()=> 'f'.repeat(32),node,btn,document,window,navigator,PC,Stream,fetch,schedule,clear,schedule,clear,x=>toasts.push(x),()=>{},()=>element('avatar'),async()=>{},null,false,0,async()=>{refreshes++;},id=>headerElements[id],contact.id);
- return {api,headerElements,timers,requests,toasts,pcs,captures,localStreams,document,elements,refreshes:()=>refreshes,playBlocked:v=>playBlocked=v,captureOverride:v=>captureOverride=v,signalCode:v=>signalCode=v,gathering:v=>gathering=v,localSDP:v=>localSDP=v,pollEvents:v=>pollEvents=v,trigger(ms){const match=[...timers].find(([,v])=>v.ms===ms);assert.ok(match,'Timer missing: '+ms);timers.delete(match[0]);match[1].fn();},signals:()=>requests.filter(x=>x.path==='/api/call-send').map(x=>x.data)};
+ return {api,headerElements,timers,requests,toasts,pcs,captures,localStreams,document,elements,advanceHistoryTime:ms=>historyClock+=ms,visibility:v=>{document.hidden=v;docListeners.visibilitychange?.();},refreshes:()=>refreshes,playBlocked:v=>playBlocked=v,captureOverride:v=>captureOverride=v,signalCode:v=>signalCode=v,gathering:v=>gathering=v,localSDP:v=>localSDP=v,pollEvents:v=>pollEvents=v,trigger(ms){const match=[...timers].find(([,v])=>v.ms===ms);assert.ok(match,'Timer missing: '+ms);timers.delete(match[0]);match[1].fn();},signals:()=>requests.filter(x=>x.path==='/api/call-send').map(x=>x.data)};
 }
 const process=(h,events)=>h.api.processCallEvents(events,'synthetic',h.api.epoch());
 
@@ -156,4 +156,21 @@ test('1.9.9 actual header actions retain direct permission gesture, archived gua
  const archived={id:'9'.repeat(32),peer:contact.peer,archived:true};h.api.addContact(archived);h.api.setActive(archived.id);h.api.updateChatCallActions(archived);
  assert.equal(controls['chat-call-actions'].hidden,true);await controls['chat-call-audio'].onclick();assert.equal(h.captures.length,1);
  h.api.setActive(contact.id);h.api.updateChatCallActions(contact);const next=controls['chat-call-audio'].onclick();assert.equal(h.captures.length,2);assert.equal(h.captures[1].video,false);await next;
+});
+
+test('history reports only connected intervals, excludes disconnections, no SDP/keys/media and sends explicit outcome',async()=>{
+ const h=harness();await h.api.startCall(contact,'audio');const c=h.api.current(),pc=c.pc;await process(h,[ev(c.callId,'answer')]);
+ h.advanceHistoryTime(1000);pc.connectionState='connected';pc.onconnectionstatechange();h.advanceHistoryTime(2000);pc.connectionState='disconnected';pc.onconnectionstatechange();h.advanceHistoryTime(5000);pc.connectionState='connected';pc.onconnectionstatechange();h.advanceHistoryTime(3000);
+ await h.api.endCall(c,true);await tick();const history=h.requests.filter(x=>x.path==='/api/call-history-report').map(x=>x.data);
+ assert.deepEqual(history,[{contact:contact.id,callId:c.callId,event:'connected'},{contact:contact.id,callId:c.callId,event:'finished',outcome:null,connectedMs:5000}]);
+ const incoming=harness();await process(incoming,[ev('7'.repeat(32),'offer')]);const call=incoming.api.current();assert.equal(call.phase,'incoming');incoming.timers.get(call.timeout).fn();await tick();
+ const finished=incoming.requests.find(x=>x.path==='/api/call-history-report'&&x.data.event==='finished').data;assert.equal(finished.outcome,'missed');assert.equal(finished.connectedMs,null);
+ const declined=harness();await process(declined,[ev('8'.repeat(32),'offer')]);await declined.api.current().hang.onclick();await tick();assert.equal(declined.requests.find(x=>x.path==='/api/call-history-report').data.outcome,'declined');
+ const unknown=harness();await process(unknown,[ev('9'.repeat(32),'offer')]);await process(unknown,[ev('9'.repeat(32),'hangup')]);await tick();assert.equal(unknown.requests.find(x=>x.path==='/api/call-history-report').data.outcome,null);
+});
+
+test('history duration conservatively excludes background intervals in case disconnect events were suspended',async()=>{
+ const h=harness();await h.api.startCall(contact,'audio');const c=h.api.current(),pc=c.pc;await process(h,[ev(c.callId,'answer')]);pc.connectionState='connected';pc.onconnectionstatechange();
+ h.advanceHistoryTime(2000);h.visibility(true);h.advanceHistoryTime(10000);h.visibility(false);h.advanceHistoryTime(3000);await h.api.endCall(c,true);await tick();
+ const finished=h.requests.find(x=>x.path==='/api/call-history-report'&&x.data.event==='finished').data;assert.equal(finished.connectedMs,5000);
 });
