@@ -186,21 +186,45 @@ async function mediaOwnerGet(db,contact,id){if(!validId(contact)||!validId(id))r
 // Direct WebRTC call signaling; no recording, relay credentials or media storage.
 const callMonth=()=>new Date().toISOString().slice(0,7);
 const validCall=b=>validId(b.callId)&&['audio','video'].includes(b.mode)&&['offer','answer','hangup'].includes(b.kind)&&(b.kind==='hangup'?b.sdp==='':typeof b.sdp==='string'&&b.sdp.startsWith('v=0')&&b.sdp.length<=16000);
+async function expireCallEvents(db,now=Date.now()){await db.batch([db.prepare('DELETE FROM call_events WHERE created<?').bind(now-90000),db.prepare('DELETE FROM call_event_markers WHERE created<?').bind(now-90000)]);}
 async function receiveCall(db,c,peer,b){
  if(c.peer!==peer||!validCall(b))return err('Неверный звонок',403);
- const now=Date.now();await run(db,'DELETE FROM call_events WHERE created<?',now-90000);
- const count=await first(db,'SELECT count(*) AS n FROM call_events WHERE contact=?',c.id);
- if(count.n>=30)return err('Слишком много запросов звонка',429);
- await run(db,'INSERT OR IGNORE INTO call_events(contact,call_id,kind,mode,sdp,created) VALUES(?,?,?,?,?,?)',c.id,b.callId,b.kind,b.mode,b.sdp,now);
- return json({ok:true});
+ const now=Date.now();await expireCallEvents(db,now);
+ if(b.kind!=='hangup'&&await first(db,"SELECT call_id FROM call_event_markers WHERE contact=? AND call_id=? AND kind='hangup'",c.id,b.callId))return err('Звонок уже завершён',409);
+ const marker=await first(db,'SELECT mode FROM call_event_markers WHERE contact=? AND call_id=? AND kind=?',c.id,b.callId,b.kind);
+ if(marker)return marker.mode===b.mode?json({ok:true}):err('Конфликт события звонка',409);
+ const existing=await first(db,'SELECT mode,sdp FROM call_events WHERE contact=? AND call_id=? AND kind=?',c.id,b.callId,b.kind);
+ if(existing)return existing.mode===b.mode&&existing.sdp===b.sdp?json({ok:true}):err('Конфликт события звонка',409);
+ if(b.kind==='hangup'){
+  // Hangup is not subject to the ordinary pending-event cap. The terminal
+  // marker and removal of obsolete SDP are atomic; markers contain no SDP.
+  const results=await db.batch([
+   db.prepare("INSERT OR IGNORE INTO call_events(contact,call_id,kind,mode,sdp,created) SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM call_events WHERE contact=?)+(SELECT count(*) FROM call_event_markers WHERE contact=?)<120 OR EXISTS(SELECT 1 FROM call_events WHERE contact=? AND call_id=?) OR EXISTS(SELECT 1 FROM call_event_markers WHERE contact=? AND call_id=?)").bind(c.id,b.callId,b.kind,b.mode,'',now,c.id,c.id,c.id,b.callId,c.id,b.callId),
+   db.prepare("INSERT OR IGNORE INTO call_event_markers(contact,call_id,kind,mode,created) SELECT contact,call_id,kind,mode,created FROM call_events WHERE contact=? AND call_id=? AND kind='hangup'").bind(c.id,b.callId),
+   db.prepare("DELETE FROM call_events WHERE contact=? AND call_id=? AND kind<>'hangup' AND EXISTS(SELECT 1 FROM call_event_markers h WHERE h.contact=? AND h.call_id=? AND h.kind='hangup')").bind(c.id,b.callId,c.id,b.callId)
+  ]);
+  if(!(results[0].meta?.changes??results[0].changes)&&!await first(db,"SELECT call_id FROM call_event_markers WHERE contact=? AND call_id=? AND kind='hangup'",c.id,b.callId))return err('Слишком много запросов звонка',429);
+  return json({ok:true});
+ }
+ const inserted=await run(db,"INSERT OR IGNORE INTO call_events(contact,call_id,kind,mode,sdp,created) SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM call_event_markers WHERE contact=? AND call_id=? AND kind IN(?,'hangup')) AND (SELECT count(*) FROM call_events WHERE contact=?)<30 AND (SELECT count(*) FROM call_events WHERE contact=?)+(SELECT count(*) FROM call_event_markers WHERE contact=?)<120",c.id,b.callId,b.kind,b.mode,b.sdp,now,c.id,b.callId,b.kind,c.id,c.id,c.id);
+ if(inserted.meta?.changes??inserted.changes)return json({ok:true});
+ const duplicate=await first(db,'SELECT mode,sdp FROM call_events WHERE contact=? AND call_id=? AND kind=?',c.id,b.callId,b.kind);
+ if(duplicate)return duplicate.mode===b.mode&&duplicate.sdp===b.sdp?json({ok:true}):err('Конфликт события звонка',409);
+ const acked=await first(db,'SELECT mode FROM call_event_markers WHERE contact=? AND call_id=? AND kind=?',c.id,b.callId,b.kind);
+ if(acked)return acked.mode===b.mode?json({ok:true}):err('Конфликт события звонка',409);
+ if(await first(db,"SELECT call_id FROM call_event_markers WHERE contact=? AND call_id=? AND kind='hangup'",c.id,b.callId))return err('Звонок уже завершён',409);
+ return err('Слишком много запросов звонка',429);
 }
 async function sendCall(db,origin,b){
- if(!validId(b.contact)||!validCall(b))return err('Неверный звонок');
- const c=await first(db,'SELECT * FROM contacts WHERE id=?',b.contact);if(!c?.peer||c.archived)return err('Контакт не подключён',404);
+ if(!validId(b.contact)||!validCall(b))return json({error:'Неверный сигнал звонка',call_code:'SIGNAL-PAYLOAD'},400);
+ const c=await first(db,'SELECT * FROM contacts WHERE id=?',b.contact);if(!c?.peer||c.archived)return json({error:'Контакт не подключён',call_code:'SIGNAL-CONTACT'},404);
  try{await remote(c.peer,'/federation/call',c.secret,{id:c.id,from:origin,callId:b.callId,mode:b.mode,kind:b.kind,sdp:b.sdp});return json({ok:true});}
- catch(e){return err('Не удалось связаться с сервером контакта. Проверьте, что у обоих новая версия.',502);}
+ catch(e){
+  const code=e.message?.includes('(404)')?'SIGNAL-OLD':e.message?.includes('(403)')?'SIGNAL-AUTH':e.message?.includes('(409)')?'SIGNAL-CLOSED':e.message?.includes('(429)')?'SIGNAL-BUSY':'SIGNAL-NETWORK';
+  return json({error:'Сигнал звонка не принят сервером собеседника',call_code:code},502);
+ }
 }
-async function callEvents(db){return rows(db,'SELECT contact,call_id AS callId,kind,mode,sdp,created FROM call_events WHERE created>? AND NOT EXISTS(SELECT 1 FROM contacts WHERE id=call_events.contact AND archived=1) ORDER BY created,rowid LIMIT 40',Date.now()-90000);}
+async function callEvents(db){return rows(db,"SELECT contact,call_id AS callId,kind,mode,sdp,created FROM call_events e WHERE created>? AND NOT EXISTS(SELECT 1 FROM contacts WHERE id=e.contact AND archived=1) AND (kind='hangup' OR NOT EXISTS(SELECT 1 FROM call_event_markers m WHERE m.contact=e.contact AND m.call_id=e.call_id AND m.kind IN(e.kind,'hangup') AND m.created>?)) ORDER BY created,rowid LIMIT 40",Date.now()-90000,Date.now()-90000);}
 async function callUsage(db,b){
  if(!validId(b.contact)||!validId(b.callId)||b.month!==callMonth()||!Number.isSafeInteger(b.bytes)||b.bytes<0||b.bytes>100000000000)return err('Неверный объём звонка');
  const c=await first(db,'SELECT peer FROM contacts WHERE id=?',b.contact);if(!c?.peer)return err('Контакт не подключён',404);
@@ -498,7 +522,7 @@ async function retryPending(db,origin,cleanup=false){
    ORDER BY c.retry_media_last,MAX(a.created,m.retry_after),a.created,a.contact,a.id LIMIT 1`,now);
  for(const m of media)await retryClaimed(db,origin,m,true);
 }
-export default {async scheduled(_event,env,ctx){const profile=await first(env.DB,'SELECT origin FROM settings WHERE id=1');if(profile?.origin)ctx.waitUntil(Promise.allSettled([retryPending(env.DB,profile.origin,true),syncProfiles(env.DB,profile.origin),flushReadReceipts(env.DB,profile.origin),run(env.DB,'DELETE FROM call_events WHERE created<?',Date.now()-90000)]));},async fetch(r,env,ctx){const url=new URL(r.url),p=url.pathname,db=env.DB;try{
+export default {async scheduled(_event,env,ctx){const profile=await first(env.DB,'SELECT origin FROM settings WHERE id=1');if(profile?.origin)ctx.waitUntil(Promise.allSettled([retryPending(env.DB,profile.origin,true),syncProfiles(env.DB,profile.origin),flushReadReceipts(env.DB,profile.origin),expireCallEvents(env.DB)]));},async fetch(r,env,ctx){const url=new URL(r.url),p=url.pathname,db=env.DB;try{
  if(p==='/qr-lib.js'&&r.method==='GET')return new Response(qrCodeModule,{headers:{...baseHeaders,'Content-Type':'application/javascript; charset=utf-8'}});
  if(p==='/sw.js'&&r.method==='GET')return new Response(pushScript,{headers:{...baseHeaders,'Content-Type':'application/javascript; charset=utf-8','Service-Worker-Allowed':'/'}});
  if(!p.startsWith('/api/')&&!p.startsWith('/federation/')){const res=await env.ASSETS.fetch(r);const h=new Headers(res.headers);for(const [k,v] of Object.entries(baseHeaders))h.set(k,v);return new Response(res.body,{status:res.status,headers:h});}
@@ -533,7 +557,7 @@ export default {async scheduled(_event,env,ctx){const profile=await first(env.DB
  if(r.method!=='POST')return err('Метод не поддерживается',405);const b=await payload(r);
  if((['/api/send','/api/call-send','/api/call-usage','/api/call-ack','/api/e2ee-announce','/api/e2ee-confirm','/api/e2ee-legacy','/api/chat-cleanup','/api/gpt','/api/agent'].includes(p)||p.startsWith('/api/media-'))&&validId(b.contact)&&await first(db,'SELECT id FROM contacts WHERE id=? AND archived=1',b.contact))return err('Это архивное подключение',409);if(p==='/api/call-send')return await sendCall(db,url.origin,b);
  if(p==='/api/call-usage')return await callUsage(db,b);
- if(p==='/api/call-ack'){if(!validId(b.contact)||!validId(b.callId)||!['offer','answer','hangup'].includes(b.kind))return err('Неверное событие');await run(db,'DELETE FROM call_events WHERE contact=? AND call_id=? AND kind=?',b.contact,b.callId,b.kind);return json({ok:true});}
+ if(p==='/api/call-ack'){if(!validId(b.contact)||!validId(b.callId)||!['offer','answer','hangup'].includes(b.kind))return err('Неверное событие');await db.batch([db.prepare('INSERT OR IGNORE INTO call_event_markers(contact,call_id,kind,mode,created) SELECT contact,call_id,kind,mode,created FROM call_events WHERE contact=? AND call_id=? AND kind=?').bind(b.contact,b.callId,b.kind),db.prepare('DELETE FROM call_events WHERE contact=? AND call_id=? AND kind=?').bind(b.contact,b.callId,b.kind)]);return json({ok:true});}
  if(p==='/api/gpt-context')return await gptHistoryCandidates(db,b);
  if(p==='/api/gpt-config')return await saveGptConfig(db,env.OWNER_KEY,b);
  if(p==='/api/agent-config')return await saveOtherAgentConfig(db,env.OWNER_KEY,b);
