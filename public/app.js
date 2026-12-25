@@ -260,7 +260,7 @@ window.addEventListener('resize',adjustViewport,{passive:true});window.addEventL
 $('message').addEventListener('focus',()=>{syncViewport(true);resizeComposerInput();setTimeout(()=>{syncViewport(true);queueComposerResize();},180);});
 $('message').addEventListener('blur',()=>{composerComposing=false;syncViewport();queueComposerResize();setTimeout(adjustViewport,180);});
 
-function show(name){resetGroupsMvp();if(name==='app')void probeGroupsMvp();for(const i of ['login','setup','app'])$(i).hidden=i!==name;document.body.classList.toggle('svyaz-app-open',name==='app');if(name==='app'){viewportHeight=0;viewportTop=0;syncViewport();}else{syncViewport();}}
+function show(name){resetGroupsMvp();aiDialogReset();if(name==='app'){void probeGroupsMvp();void aiDialogRefresh();}for(const i of ['login','setup','app'])$(i).hidden=i!==name;document.body.classList.toggle('svyaz-app-open',name==='app');if(name==='app'){viewportHeight=0;viewportTop=0;syncViewport();}else{syncViewport();}}
 function toast(text){$('toast').textContent=text;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,3200);}
 function status(ok){$('dot').classList.toggle('ok',ok);$('status').textContent=ok?'Твой сервер на связи':'Нет связи с твоим сервером';}
 function node(tag,text,cl){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cl)e.className=cl;return e;}
@@ -784,7 +784,8 @@ $('login-form').onsubmit=e=>{e.preventDefault();$('login-error').textContent='';
 function setHomeSection(section){
  homeSection=section==='contacts'?'contacts':section==='calls'?'calls':'chats';
  const isChats=homeSection==='chats',isCalls=homeSection==='calls';
- if(typeof groupsMvpEntry!=='undefined'&&groupsMvpEntry)groupsMvpEntry.hidden=!isChats;
+ if(typeof groupsMvpEntry!=='undefined'&&groupsMvpEntry)groupsMvpEntry.hidden=!isChats||!aiDialogFilterAllows('personal');
+ aiDialogFilterBar();if(isChats&&aiDialogEntry)void aiDialogRefresh();
  $('nav-chats').setAttribute('aria-pressed',String(isChats));$('nav-contacts').setAttribute('aria-pressed',String(homeSection==='contacts'));$('nav-calls').setAttribute('aria-pressed',String(isCalls));
  $('contacts-title').textContent=isChats?'Чаты':isCalls?'Звонки':'Контакты';
  const search=$('home-search-input');search.placeholder=isChats?'Поиск чатов':isCalls?'Поиск звонков':'Поиск контактов';search.setAttribute('aria-label',search.placeholder);
@@ -871,18 +872,110 @@ $('call-history-all').onclick=()=>setCallHistoryFilter('all');$('call-history-mi
 function contactConnections(list,peer){return list.filter(c=>c.peer===peer).sort((a,b)=>Number(!!a.archived)-Number(!!b.archived)||(Number(b.last_message_at)||0)-(Number(a.last_message_at)||0)||Number(!!b.e2ee_secure)-Number(!!a.e2ee_secure)||(Number(b.profile_version)||0)-(Number(a.profile_version)||0)||(Number(b.created)||0)-(Number(a.created)||0)||String(a.id).localeCompare(String(b.id)));}
 function uniqueContactCards(list,q,matches){const peers=new Set(list.filter(c=>c.peer).map(c=>c.peer)),cards=[];for(const peer of peers){const links=contactConnections(list,peer);if(links.some(c=>matches(c,q)))cards.push(links[0]);}return cards;}
 function contactCallBytes(list,peer,usage){return contactConnections(list,peer).reduce((sum,c)=>sum+(Number(usage[c.id])||0),0);}
+
+// Separate owner-only AI chats; future source adapters can supply real categories.
+let aiDialogRows=[],aiDialogSources=[],aiDialogFilter='all',aiDialogEpoch=0,aiDialogView=0,aiDialogEntry=null,aiDialogDrafts=new Map(),aiDialogBusy=new Set();
+function aiDialogReset(){
+ aiDialogEpoch++;aiDialogView++;aiDialogEntry?.remove();aiDialogEntry=null;
+ aiDialogRows=[];aiDialogSources=[];aiDialogFilter='all';aiDialogDrafts.clear();aiDialogBusy.clear();
+ if(typeof groupsMvpEntry!=='undefined'&&groupsMvpEntry)groupsMvpEntry.hidden=homeSection!=='chats';
+}
+function aiDialogCurrent(epoch,session){return aiDialogEpoch===epoch&&key===session&&!$('app').hidden;}
+function aiDialogFilterAllows(source){return aiDialogFilter==='all'||aiDialogFilter===source;}
+function aiDialogFilterBar(){
+ if(!aiDialogEntry)return;
+ aiDialogEntry.hidden=homeSection!=='chats';aiDialogEntry.replaceChildren();
+ for(const [value,label] of [['all','Все'],...aiDialogSources.map(s=>[s.id,s.name])]){
+  const b=btn(label,()=>{aiDialogFilter=value;contactRenderSig='';aiDialogFilterBar();renderContacts();},'ai-chat-filter');
+  b.setAttribute('aria-pressed',String(value===aiDialogFilter));aiDialogEntry.append(b);
+ }
+ if(typeof groupsMvpEntry!=='undefined'&&groupsMvpEntry)groupsMvpEntry.hidden=homeSection!=='chats'||!aiDialogFilterAllows('personal');
+}
+async function aiDialogRefresh(){
+ const epoch=aiDialogEpoch,session=key;
+ try{
+  const d=await api('ai-dialogs/list');if(!aiDialogCurrent(epoch,session)||d.version!==1||!Array.isArray(d.dialogs)||!Array.isArray(d.sources))return;
+  // No hypothetical external-service entries. Only recognized, actually available source adapters.
+  aiDialogSources=d.sources.filter(s=>['personal','ai'].includes(s.id)&&typeof s.name==='string');
+  aiDialogRows=d.dialogs.filter(x=>Object.hasOwn(agentInfo,x.provider)&&x.source==='ai');
+  if(!aiDialogEntry){aiDialogEntry=node('div',undefined,'ai-chat-filters');aiDialogEntry.setAttribute('role','group');aiDialogEntry.setAttribute('aria-label','Источники чатов');$('contacts').before(aiDialogEntry);}
+  aiDialogFilterBar();contactRenderSig='';renderContacts();
+ }catch(e){if(aiDialogCurrent(epoch,session)&&aiDialogEntry){if(e.status===404){aiDialogReset();contactRenderSig='';renderContacts();}else toast('Личные диалоги ИИ пока недоступны');}}
+}
+function aiDialogVisible(q){return aiDialogEntry&&aiDialogFilterAllows('ai')?aiDialogRows.filter(x=>(x.updated||x.configured)&&agentInfo[x.provider].name.toLocaleLowerCase('ru-RU').includes(q.toLocaleLowerCase('ru-RU'))):[];}
+function appendAiDialogCards(list,q){
+ if(!aiDialogEntry||!aiDialogFilterAllows('ai'))return;
+ for(const d of aiDialogVisible(q).sort((a,b)=>b.updated-a.updated)){
+  const info=agentInfo[d.provider],row=node('div',undefined,'contact ai-dialog-row'),button=btn('',()=>showAiDialog(d.provider),'contact-main'),desc=node('span',undefined,'desc'),avatar=aiAvatar(d.provider);
+  avatar.classList.add('avatar');desc.append(node('strong',info.name),node('small',d.updated?new Date(d.updated).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'Личный диалог ИИ'));
+  row.dataset.chatUpdated=String(d.updated||0);button.append(avatar,desc);row.append(button);list.append(row);
+ }
+ // Preserve the existing chronological order across normal and personal AI chats.
+ const sorted=[...list.children].filter(x=>x.dataset.chatUpdated!==undefined).sort((a,b)=>Number(b.dataset.chatUpdated)-Number(a.dataset.chatUpdated));for(const row of sorted)list.append(row);
+ if(!sorted.length&&q)list.append(node('p','Чаты не найдены','pending'));
+ if(!q)list.append(btn('Новый диалог ИИ',showAiDialogChooser,'home-empty-action'));
+}
+function showAiDialogChooser(){
+ if(!aiDialogEntry)return;
+ const list=node('div',undefined,'agent-list');
+ for(const [p,info] of Object.entries(agentInfo)){
+  const config=aiDialogRows.find(x=>x.provider===p),b=btn('',()=>showAiDialog(p),'agent-choice'),label=node('span',undefined,'agent-label');
+  label.append(node('strong',info.name),node('small',config?.configured?'Ключ сохранён':'Нужен API-ключ'));b.append(aiAvatar(p),label);list.append(b);
+ }
+ modal('Новый диалог ИИ',list);
+}
+async function showAiDialog(p,before=null){
+ if(!aiDialogEntry||!Object.hasOwn(agentInfo,p))return;
+ const epoch=aiDialogEpoch,session=key,view=++aiDialogView,title='Диалог · '+agentInfo[p].name;
+ const current=()=>aiDialogCurrent(epoch,session)&&aiDialogView===view&&$('modal').open&&$('modal-title').textContent===title;
+ modal(title,node('p','Загружаем историю…'));
+ const data=await api('ai-dialogs/history?provider='+encodeURIComponent(p)+(before?'&before='+before.created+'&beforeId='+encodeURIComponent(before.id):''));
+ if(!current())return;
+ const history=node('div',undefined,'ai-dialog-history');
+ if(data.more&&data.turns.length)history.append(btn('Предыдущие',()=>showAiDialog(p,data.turns[0])));
+ if(before)history.append(btn('Последние',()=>showAiDialog(p)));
+ for(const turn of data.turns){
+  history.append(node('div',turn.prompt,'ai-dialog-bubble ai-dialog-out'));
+  if(turn.status==='answered')history.append(node('div',turn.answer,'ai-dialog-bubble ai-dialog-in'));
+  else history.append(node('small',turn.status==='pending'?'Ответ пока не подтверждён. Повтор автоматически не выполняется.':(turn.error||'Ответ не получен. Запрос мог быть оплачен.'),'ai-dialog-status'));
+ }
+ if(!data.turns.length)history.append(node('small','Начни личный диалог с '+agentInfo[p].name+'.'));
+ const field=node('textarea');field.rows=3;field.maxLength=3000;field.placeholder='Сообщение…';field.setAttribute('aria-label','Сообщение для '+agentInfo[p].name);
+ field.value=aiDialogDrafts.get(p)?.text||'';
+ field.oninput=()=>{if(!field.value.trim())aiDialogDrafts.delete(p);else {const draft=aiDialogDrafts.get(p);if(draft?.text!==field.value)aiDialogDrafts.set(p,{text:field.value,id:id()});}};
+ const send=btn('Отправить',async()=>{
+  if(!current()||aiDialogBusy.has(p))return;
+  const text=field.value.trim();if(!text)return;
+  if(composerHasObject(text)){toast(composerObjectHint);return;}
+  const previous=aiDialogDrafts.get(p),draft=previous?.text===field.value?previous:{text:field.value,id:id()};
+  aiDialogDrafts.set(p,draft);aiDialogBusy.add(p);field.disabled=true;
+  try{
+   const result=await api('ai-dialogs/send',{provider:p,id:draft.id,prompt:text,consent:true});
+   if(!aiDialogCurrent(epoch,session))return;
+   if(aiDialogDrafts.get(p)?.id===draft.id)aiDialogDrafts.delete(p);
+   void aiDialogRefresh();
+   if(current())await showAiDialog(p);
+  }finally{if(aiDialogEpoch===epoch){aiDialogBusy.delete(p);field.disabled=false;}}
+ },'primary');
+ const children=[node('small','Только твой диалог, без передачи контактам. Текст хранится на твоём сервере без сквозного шифрования; выбранный ИИ получит вопрос и недавнюю историю только этого диалога.'),history];
+ if(data.config?.configured&&!before)children.push(node('small','API может списать средства · '+data.config.used+' из '+data.config.limit+' запросов сегодня'),field,send);
+ else if(!data.config?.configured)children.push(btn('Настроить API-ключ',()=>showAgentConfig(p),'primary'));
+ children.push(btn('Обновить историю',()=>showAiDialog(p)));
+ modal(title,...children);$('modal-body').scrollTop=$('modal-body').scrollHeight;
+}
+
 function renderContacts(){
  if(homeSection==='calls'){renderCallHistory();return;}
  const list=$('contacts'),q=$('home-search-input').value.trim(),isChats=homeSection==='chats';
  const last=c=>Number(c.last_message_at)||0;
  const hasHistory=c=>last(c)>0||c.unread>0||!!chatCache.get(c.id)?.items.length||!!(storageByChat[c.id]?.text.count||storageByChat[c.id]?.media.count);
- const visible=isChats?contacts.filter(c=>c.peer&&contactMatches(c,q)&&hasHistory(c)):uniqueContactCards(contacts,q,contactMatches);
+ const visible=isChats?contacts.filter(c=>aiDialogFilterAllows('personal')&&c.peer&&contactMatches(c,q)&&hasHistory(c)):uniqueContactCards(contacts,q,contactMatches);
  visible.sort(isChats?(a,b)=>last(b)-last(a): (a,b)=>(a.name||'').localeCompare(b.name||'','ru'));
- const sig=JSON.stringify([homeSection,active,q,visible.map(c=>[c.id,c.name,c.peer,c.archived,c.unread,c.profile_version,c.avatar_present,last(c),chatWeight(c.id),isChats?callUsageByContact[c.id]||0:contactCallBytes(contacts,c.peer,callUsageByContact)])]);
+ const sig=JSON.stringify([homeSection,active,q,aiDialogFilter,isChats?aiDialogVisible(q):[],visible.map(c=>[c.id,c.name,c.peer,c.archived,c.unread,c.profile_version,c.avatar_present,last(c),chatWeight(c.id),isChats?callUsageByContact[c.id]||0:contactCallBytes(contacts,c.peer,callUsageByContact)])]);
  if(contactRenderSig===sig)return;contactRenderSig=sig;const scroll=list.scrollTop;list.replaceChildren();
- if(!visible.length){list.append(node('p',q?(isChats?'Чаты не найдены':'Контакты не найдены'):(isChats?'Пока нет переписок':'Пока нет контактов'),'pending'));if(isChats&&!q)list.append(btn('Открыть контакты',()=>setHomeSection('contacts'),'home-empty-action'));return;}
+ if(!visible.length&&!(isChats&&aiDialogEntry&&aiDialogFilterAllows('ai'))){list.append(node('p',q?(isChats?'Чаты не найдены':'Контакты не найдены'):(isChats?'Пока нет переписок':'Пока нет контактов'),'pending'));if(isChats&&!q)list.append(btn('Открыть контакты',()=>setHomeSection('contacts'),'home-empty-action'));return;}
  for(const c of visible){
-  const row=node('div',undefined,'contact'+(isChats&&active===c.id?' selected':'')),b=node('button',undefined,'contact-main');b.type='button';
+  const row=node('div',undefined,'contact'+(isChats&&active===c.id?' selected':'')),b=node('button',undefined,'contact-main');b.type='button';if(isChats)row.dataset.chatUpdated=String(last(c));
   const a=node('span',(c.name||'?').slice(0,1).toUpperCase(),'avatar');paintAvatar(a,(c.name||'?').slice(0,1).toUpperCase(),c.id,c.profile_version,!!c.avatar_present);
   const desc=node('span',undefined,'desc');
   const sub=isChats?(last(c)?new Date(last(c)).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'Переписка'):'Звонки: '+callBytes(contactCallBytes(contacts,c.peer,callUsageByContact))+' / мес.';
@@ -891,6 +984,7 @@ function renderContacts(){
   b.onclick=()=>isChats?select(c,true):showContactProfile(c);row.append(b);
   list.append(row);
  }
+ if(isChats)appendAiDialogCards(list,q);
  list.scrollTop=scroll;
 }
 function select(c,open=true){if(active!==c.id){clearInlineGptDraft();mediaChosenContact=null;cancelInlineRecording();closeMediaViewIfOpen();clearInlineRecordedPlayers();}clearChatSearch();const previousActive=active,previous=chatCache.get(previousActive);if(previousActive&&previousActive!==c.id&&previous?.items.length>400)saveChatCache(previousActive,{...previous,items:previous.items.slice(-400),more:true});active=c.id;renderInlineGptTools(false);renderRecordDraft();renderMediaUploadDraft();$('e2ee-toggle').classList.remove('verified');drawLock($('e2ee-toggle'),false);$('e2ee-toggle').title='Проверяем ключи';const cached=chatCache.get(c.id);if(cached&&cached.tag!==chatTag(c))chatCache.delete(c.id);messages=chatCache.get(c.id)?.items||[];more=chatCache.get(c.id)?.more||false;lastSignature='';setPeerProfile(c);$('peer-status').textContent=c.archived?'Архив · только для чтения':c.peer?'Прямая связь между серверами':'Ожидает принятия';$('composer').hidden=!c.peer||!!c.archived;updateChatCallActions(c);$('chat-search-toggle').hidden=!c.peer;$('chat-menu').hidden=false;void updateE2eeHeader(c);if(open)$('app').classList.add('chat-open');resizeComposerInput();renderContacts();renderMessages(true);if(c.peer){scheduleVisibleRead();void loadMessages().catch(()=>status(false));}}
@@ -980,7 +1074,7 @@ function invitationEntry(beforeLogin=false){const field=node('input');field.plac
 $('connect').onclick=()=>invitationEntry();$('home-search-input').oninput=filterHomeContacts;$('home-search').onsubmit=e=>{e.preventDefault();filterHomeContacts();};$('clear-search').onclick=clearHomeSearch;$('chat-search-toggle').onclick=toggleChatSearch;$('e2ee-toggle').onclick=()=>void showE2EE();$('chat-search-input').oninput=()=>scheduleChatSearch();$('chat-search-bar').onsubmit=e=>{e.preventDefault();scheduleChatSearch(true);};$('chat-search-close').onclick=()=>{clearChatSearch();void markRead();};$('notification-button').onclick=showNotifications;
 function repoName(raw){const v=raw.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');return /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(v)?v:null;}
 function newerVersion(latest,current){const a=latest.split('.').map(Number),b=current.split('.').map(Number);for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]>b[i];}return false;}
-const CLIENT_VERSION='1.9.25';
+const CLIENT_VERSION='1.9.26';
 // The worker can deploy JS and CSS on different edges momentarily; never rely on an old cached stylesheet.
 let matchingStyleLoad=null;
 function hasMatchingStyles(){try{return getComputedStyle(document.documentElement).getPropertyValue('--svyaz-ui-version').trim()==='svyaz-'+CLIENT_VERSION.replace(/\./g,'-');}catch{return false;}}
@@ -2092,7 +2186,7 @@ function groupsMvpDecode(raw){
 async function probeGroupsMvp(){
  const epoch=groupsMvpEpoch,screen=groupsMvpScreen;
  try{const data=await groupsMvpCall('list',{},epoch,screen);if(!Array.isArray(data.hosted)||!Array.isArray(data.memberships))return;
-  if(!groupsMvpEntry){const entry=btn('Группы',()=>groupsMvpList(),'secondary');entry.id='groups-mvp-entry';entry.hidden=typeof homeSection!=='undefined'&&homeSection!=='chats';groupsMvpEntry=entry;$('contacts').before(entry);}
+  if(!groupsMvpEntry){const entry=btn('Группы',()=>groupsMvpList(),'secondary');entry.id='groups-mvp-entry';entry.hidden=(typeof homeSection!=='undefined'&&homeSection!=='chats')||!aiDialogFilterAllows('personal');groupsMvpEntry=entry;$('contacts').before(entry);}
   if(groupsMvpInvite){const invite=groupsMvpInvite;groupsMvpInvite=null;groupsMvpJoin(invite);}
  }catch{if(groupsMvpInvite&&groupsMvpCurrent(epoch,screen)){groupsMvpInvite=null;toast('Групповые чаты пока недоступны на твоём сервере.');}}
 }
@@ -2103,9 +2197,10 @@ async function groupsMvpList(){
  groupsMvpDialog('Группы',node('p',groupsMvpWarning),btn('Создать группу',()=>groupsMvpCreate(),'primary'),btn('Вступить по приглашению',()=>groupsMvpJoin()),...list);
 }
 function groupsMvpCreate(){
+ const requestId=id();
  const epoch=groupsMvpEpoch,screen=++groupsMvpScreen,title=groupsMvpTitleField(),avatar=groupsMvpAvatarField(),consent=groupsMvpConsent('Понимаю, что группа не защищена сквозным шифрованием.');
  groupsMvpDialog('Группы · создать',node('p',groupsMvpWarning),title,node('small','Аватар JPEG/PNG до 8 КиБ, до 512 × 512 (необязательно)'),avatar,consent.box,
-  btn('Создать',async()=>{if(!consent.check.checked)throw Error('Подтверди предупреждение');if(!title.value.trim())throw Error('Укажи название');const data=await groupsMvpCall('create',{title:title.value.trim(),avatar:await groupsMvpAvatar(avatar),consent:true},epoch,screen);if(groupsMvpOpen())await groupsMvpView(data.group.id);},'primary'),
+  btn('Создать',async()=>{if(!consent.check.checked)throw Error('Подтверди предупреждение');if(!title.value.trim())throw Error('Укажи название');const data=await groupsMvpCall('create',{title:title.value.trim(),avatar:await groupsMvpAvatar(avatar),consent:true,requestId},epoch,screen);if(groupsMvpOpen())await groupsMvpView(data.group.id);},'primary'),
   btn('Список групп',groupsMvpList));
 }
 function groupsMvpJoin(invite=null){
@@ -2149,19 +2244,20 @@ async function groupsMvpView(group,after=null){
   message.oninput=()=>{if(!message.value.trim())groupsMvpDraft=null;else if(!groupsMvpDraft||groupsMvpDraft.group!==group||groupsMvpDraft.text!==message.value)groupsMvpDraft={group,text:message.value,id:id()};};
   children.push(message,btn('Отправить',async()=>{const text=message.value;if(!text.trim())return;if(!groupsMvpDraft||groupsMvpDraft.group!==group||groupsMvpDraft.text!==text)groupsMvpDraft={group,text,id:id()};await event('message',{text},null,groupsMvpDraft.id);groupsMvpDraft=null;if(groupsMvpOpen())await groupsMvpView(group);},'primary'));}
  if(admin&&canSend){
-  if(data.hosted)children.push(btn('Пригласить участника',()=>groupsMvpInviteScreen(group)));
+  if(data.hosted){children.push(btn('Пригласить участника',()=>groupsMvpInviteScreen(group)));if(data.invitations?.length)children.push(btn('Приглашения · '+data.invitations.length,()=>groupsMvpPendingInvites(group)));}
   children.push(btn('Название и аватар',()=>groupsMvpEdit(group,state)));
   const target=node('select');target.setAttribute('aria-label','Участник для управления');const empty=node('option','Выбери участника');empty.value='';target.append(empty,...data.members.filter(m=>m.id!==data.member).map(m=>{const o=node('option',m.name);o.value=m.id;return o;}));
   children.push(target,btn('Передать роль администратора',async()=>{if(!target.value||!confirm('Передать роль администратора этому участнику?'))return;await event('transfer',{},target.value);if(groupsMvpOpen())await groupsMvpView(group);}),btn('Удалить участника',async()=>{if(!target.value||!confirm('Отозвать доступ? Уже полученные копии останутся.'))return;await event('kick',{},target.value);if(groupsMvpOpen())await groupsMvpView(group);},'danger'));
  }
  if(!data.hosted&&!admin&&joined)children.push(btn('Выйти',async()=>{if(!confirm('Выйти из группы?'))return;await event('leave');if(groupsMvpOpen())await groupsMvpList();},'danger'));
  if(data.hosted&&!state.archived)children.push(btn('Архивировать',async()=>{if(!confirm('Архивировать эту группу?'))return;await event('archive');if(groupsMvpOpen())await groupsMvpView(group);},'danger'));
+ if(data.rejoinExpired)children.push(btn('Восстановить истёкшую попытку',async()=>{if(!confirm('Проверить прежнее вступление? При подтверждённом новом участии старая локальная история будет заменена, как уже согласовано; иначе она сохранится.'))return;const answer=await groupsMvpCall('recover-rejoin',{group,confirm:true},epoch,screen);toast(answer.warning||'Участие восстановлено');if(groupsMvpOpen())await groupsMvpView(group);}));
  if(data.status==='unsupported')children.push(btn('Повторить после обновления хоста',async()=>{await groupsMvpCall('resume',{group,confirm:true},epoch,screen);if(groupsMvpOpen())await groupsMvpView(group);}));
  children.push(btn('Очистить у себя',async()=>{if(!confirm('Очистить только своё представление? Другие копии останутся.'))return;await groupsMvpCall('clear',{group,confirm:true},epoch,screen);if(groupsMvpOpen())await groupsMvpView(group);},'danger'),btn('Список групп',groupsMvpList));
  groupsMvpDialog('Группы · чат',...children);
  // Group state is deliberately independent of the personal /api/sync invalidation token.
  // A visible group polls at a bounded cadence; remote work uses server-side lease/backoff.
- const metadata=d=>JSON.stringify([d.group,d.status,d.role,d.members,d.member]);
+ const metadata=d=>JSON.stringify([d.group,d.status,d.role,d.members,d.member,d.invitations,d.rejoinExpired]);
  function schedule(){if(groupsMvpCurrent(epoch,screen)&&groupsMvpOpen())groupsMvpTimer=setTimeout(poll,10000);}
  async function poll(){
   groupsMvpTimer=0;if(!groupsMvpCurrent(epoch,screen)||!groupsMvpOpen())return;
@@ -2183,14 +2279,27 @@ async function groupsMvpView(group,after=null){
 }
 function groupsMvpEdit(group,state){const epoch=groupsMvpEpoch,screen=++groupsMvpScreen,title=groupsMvpTitleField(state.title),avatar=groupsMvpAvatarField();
  groupsMvpDialog('Группы · настройки',title,avatar,btn('Сохранить',async()=>{await groupsMvpCall('event',{group,clientId:id(),kind:'update',body:{title:title.value.trim(),avatar:await groupsMvpAvatar(avatar)||state.avatar}},epoch,screen);if(groupsMvpOpen())await groupsMvpView(group);},'primary'),btn('Открыть чат',()=>groupsMvpView(group)));}
+function groupsMvpShowInvite(group,selected,data){
+ const invite=selected&&groupsMvpInviteShape(data.invite,selected.peer,location.origin);if(!invite||invite.contact!==selected.id||invite.group!==group)throw Error('Некорректное приглашение или адрес получателя');
+ const link=invite.recipient+'/#groupJoin='+encodeURIComponent(JSON.stringify(invite));groupsMvpDialog('Группы · ссылка',node('p','Скопируй ссылку и отправь её только этому контакту.'),...linkBox(link),btn('Открыть чат',()=>groupsMvpView(group)));
+}
 function groupsMvpInviteScreen(group){
- const epoch=groupsMvpEpoch,screen=++groupsMvpScreen,contact=node('select');
+ const epoch=groupsMvpEpoch,screen=++groupsMvpScreen,contact=node('select'),requestIds=new Map();
  contact.setAttribute('aria-label','Кого пригласить');const blank=node('option','Выбери контакт');blank.value='';contact.append(blank,...contacts.filter(c=>c.peer&&!c.archived).map(c=>{const o=node('option',c.name||'Контакт');o.value=c.id;return o;}));
  groupsMvpDialog('Группы · пригласить',node('p','Приглашение одноразовое и действует сутки. Отправь его только выбранному контакту.'),contact,
-  btn('Создать приглашение',async()=>{if(!contact.value)throw Error('Выбери контакт');const selected=contacts.find(c=>c.id===contact.value&&c.peer&&!c.archived),data=await groupsMvpCall('invite',{group,contact:contact.value},epoch,screen);if(!groupsMvpOpen())return;
-   const invite=selected&&groupsMvpInviteShape(data.invite,selected.peer,location.origin);if(!invite||invite.contact!==selected.id||invite.group!==group)throw Error('Некорректное приглашение или адрес получателя');
-   const link=invite.recipient+'/#groupJoin='+encodeURIComponent(JSON.stringify(invite));groupsMvpDialog('Группы · ссылка',node('p','Скопируй ссылку и отправь её только этому контакту.'),...linkBox(link),btn('Открыть чат',()=>groupsMvpView(group)));
+  btn('Создать приглашение',async()=>{const contactId=contact.value;if(!contactId)throw Error('Выбери контакт');const selected=contacts.find(c=>c.id===contactId&&c.peer&&!c.archived);if(!requestIds.has(contactId))requestIds.set(contactId,id());const data=await groupsMvpCall('invite',{group,contact:contactId,requestId:requestIds.get(contactId)},epoch,screen);if(groupsMvpOpen())groupsMvpShowInvite(group,selected,data);
   },'primary'),btn('Открыть чат',()=>groupsMvpView(group)));
+}
+async function groupsMvpPendingInvites(group){
+ const epoch=groupsMvpEpoch,screen=++groupsMvpScreen,data=await groupsMvpCall('state',{group,after:0},epoch,screen);
+ const children=[node('p','Ещё не принятые приглашения. После отзыва можно создать новую ссылку.')];
+ for(const invite of data.invitations||[]){
+  const contact=contacts.find(c=>c.id===invite.contact&&c.peer&&!c.archived),items=[node('p',contact?.name||'Контакт')];
+  if(contact&&invite.recoverable)items.push(btn('Показать ссылку',async()=>{const result=await groupsMvpCall('recover-invite',{group,member:invite.member},epoch,screen);if(groupsMvpOpen())groupsMvpShowInvite(group,contact,result);}));
+  items.push(btn('Отозвать приглашение',async()=>{if(!confirm('Старая ссылка перестанет действовать. Отозвать?'))return;await groupsMvpCall('revoke-invite',{group,member:invite.member,confirm:true},epoch,screen);if(groupsMvpOpen())await groupsMvpPendingInvites(group);},'danger'));
+  children.push(sheetCard(...items));
+ }
+ groupsMvpDialog('Группы · приглашения',...children,btn('Пригласить участника',()=>groupsMvpInviteScreen(group)),btn('Открыть чат',()=>groupsMvpView(group)));
 }
 
 function readGroupsMvpFragment(fragment){

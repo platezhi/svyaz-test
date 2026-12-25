@@ -398,3 +398,84 @@ test('refusal after lost ACK does not erase a potentially accepted active token 
  assert.equal((await ok(await api(b,'refuse',{invite:i,consent:false}))).status,'refused');assert.equal(a.local.prepare('SELECT status FROM gm_members WHERE member_id=?').get(i.member).status,'left');
  assert.equal((await fetchGroup(a,i,'sync',{cursor:0},active)).status,403);
 });
+
+test('P2 receipt retries are atomic and bind original payload/contact; no nonce in state',async t=>{
+ const {a,b,c,ab,ac}=await fixture(t),body={title:'Receipt fixture',consent:true,requestId:id(910)};
+ const [one,two]=await Promise.all([api(a,'create',body),api(a,'create',body)]).then(rs=>Promise.all(rs.map(r=>ok(r))));
+ assert.equal(one.group.id,two.group.id);assert.equal(one.member,two.member);
+ assert.equal(a.local.prepare('SELECT count(*) n FROM gm_groups').get().n,1);
+ assert.equal((await api(a,'create',{...body,title:'Changed'})).status,409);
+ assert.equal((await api(a,'create',{...body,consent:false})).status,400);
+ const group=one.group.id,opt={group,contact:ab,requestId:id(911)};
+ const [first,second]=await Promise.all([api(a,'invite',opt),api(a,'invite',opt)]).then(rs=>Promise.all(rs.map(r=>ok(r))));
+ assert.deepEqual(first,second);const i=first.invite;
+ assert.equal((await api(a,'invite',{...opt,contact:ac})).status,409);
+ assert.equal((await call(a,'/api/groups/recover-invite',{group,member:i.member},b.key)).status,401);
+ assert.equal((await api(b,'recover-invite',{group,member:i.member})).status,409);
+ const state=await view(a,group);assert.deepEqual(state.invitations,[{member:i.member,contact:ab,expires:i.expires,recoverable:true}]);assertNoCredentialOrOrigin(state,[i]);
+ assert.deepEqual((await ok(await api(a,'recover-invite',{group,member:i.member}))).invite,i);
+ // Pair replacement must not return the old invitation, even if the contact ID is unchanged.
+ const old=a.local.prepare('SELECT secret FROM contacts WHERE id=?').get(ab).secret;
+ a.local.prepare('UPDATE contacts SET secret=? WHERE id=?').run('f'.repeat(64),ab);
+ assert.equal((await api(a,'invite',opt)).status,409);assert.equal((await api(a,'recover-invite',{group,member:i.member})).status,409);
+ a.local.prepare('UPDATE contacts SET secret=? WHERE id=?').run(old,ab);
+ assert.equal((await accept(b,i)).status,'active');assert.equal((await api(a,'invite',opt)).status,409);
+ assert.equal((await api(a,'recover-invite',{group,member:i.member})).status,409);
+ assert.equal(a.local.prepare('SELECT invite_nonce FROM gm_members WHERE member_id=?').get(i.member).invite_nonce,null);
+ assert.equal((await api(a,'revoke-invite',{group,member:i.member,confirm:true})).status,409);
+ assert.equal((await sync(b,group)).status,'synced');
+});
+
+test('P2 pending revoke and fresh issuance serialize with join, survive lost ACK and never reuse stale issuance ID',async t=>{
+ const {a,b,ab}=await fixture(t),group=await create(a),params={group,contact:ab,requestId:id(920)};
+ const one=(await ok(await api(a,'invite',params))).invite;
+ assert.equal((await api(a,'revoke-invite',{group,member:one.member,confirm:false})).status,400);
+ assert.equal((await api(b,'revoke-invite',{group,member:one.member,confirm:true})).status,409);
+ const revoke={group,member:one.member,confirm:true};assert.equal((await ok(await api(a,'revoke-invite',revoke))).status,'revoked');
+ assert.equal((await ok(await api(a,'revoke-invite',revoke))).status,'revoked');
+ assert.equal((await api(a,'invite',params)).status,409);
+ assert.equal((await fetchGroup(a,one,'join',{name:'B'})).status,409);
+ assert.equal((await view(a,group)).invitations.length,0);
+ const two=(await ok(await api(a,'invite',{...params,requestId:id(921)}))).invite;assert.notEqual(two.member,one.member);assert.notEqual(two.nonce,one.nonce);
+ const [joinResult,revokeResult]=await Promise.all([fetchGroup(a,two,'join',{name:'B'}),api(a,'revoke-invite',{group,member:two.member,confirm:true})]);
+ assert.ok(joinResult.status===200?revokeResult.status===409:joinResult.status===409&&revokeResult.status===200);
+ assert.equal(a.local.prepare("SELECT count(*) n FROM gm_members WHERE group_id=? AND status='active'").get(group).n,joinResult.status===200?2:1);
+});
+
+test('P2 expired rejoin: terminal authenticated cancellation retains history and permits a fresh invitation; offline leaves keys intact',async t=>{
+ const {a,b,ab,offline}=await fixture(t),group=await create(a),first=await invite(a,group,ab);
+ await accept(b,first);await ok(await textEvent(a,group,930,'Old history'));await sync(b,group);
+ await ok(await event(a,group,id(931),'kick',{},first.member));await sync(b,group);
+ const next=await invite(a,group,ab);offline.add(a.origin);assert.equal((await accept(b,next,true)).status,'rejoin-waiting');
+ const stage=b.local.prepare('SELECT * FROM gm_rejoin_pending WHERE group_id=?').get(group);
+ assert.equal((await api(b,'recover-rejoin',{group,confirm:true})).status,409);
+ b.local.prepare('UPDATE gm_rejoin_pending SET expires=0 WHERE group_id=?').run(group);
+ a.local.prepare("UPDATE gm_members SET expires=0,status='expired' WHERE member_id=?").run(next.member);
+ assert.equal((await view(b,group)).rejoinExpired,true);
+ assert.equal((await api(b,'recover-rejoin',{group,confirm:false})).status,400);
+ assert.equal((await ok(await api(b,'recover-rejoin',{group,confirm:true}))).status,'rejoin-waiting');
+ assert.equal(b.local.prepare('SELECT secret FROM gm_rejoin_pending WHERE group_id=?').get(group).secret,stage.secret);
+ offline.delete(a.origin);
+ assert.equal((await ok(await api(b,'recover-rejoin',{group,confirm:true}))).status,'rejoin-closed');
+ assert.ok((await view(b,group)).events.some(e=>e.body.text==='Old history'));
+ assert.equal(b.local.prepare('SELECT count(*) n FROM gm_rejoin_pending').get().n,0);
+ const fresh=await invite(a,group,ab);assert.equal((await accept(b,fresh,true)).status,'active');
+});
+
+test('P2 expired rejoin lost ACK recovers same active membership; fabricated refusal/invalid proof cannot clear uncertain stage',async t=>{
+ const {a,b,ab,network,offline}=await fixture(t),group=await create(a),first=await invite(a,group,ab);
+ await accept(b,first);await ok(await textEvent(a,group,940,'Old history'));await sync(b,group);await ok(await event(a,group,id(941),'kick',{},first.member));await sync(b,group);
+ const next=await invite(a,group,ab);let dropped=false;
+ network.hooks=async(u,init,forward)=>{const r=await forward();if(!dropped&&u.pathname.endsWith('/join')){dropped=true;throw Error('lost ACK');}return r;};
+ assert.equal((await accept(b,next,true)).status,'rejoin-waiting');
+ const stage=b.local.prepare('SELECT * FROM gm_rejoin_pending WHERE group_id=?').get(group);assert.ok(dropped);
+ b.local.prepare('UPDATE gm_rejoin_pending SET expires=0 WHERE group_id=?').run(group);
+ network.hooks=async(u,init,forward)=>u.pathname.endsWith('/sync')?new Response(JSON.stringify({code:'group_denied'}),{status:403}):forward();
+ assert.equal((await ok(await api(b,'recover-rejoin',{group,confirm:true}))).status,'rejoin-waiting');
+ assert.equal(b.local.prepare('SELECT secret FROM gm_rejoin_pending WHERE group_id=?').get(group).secret,stage.secret);
+ assert.ok((await view(b,group)).events.some(e=>e.body.text==='Old history'));
+ network.hooks=null;assert.equal((await ok(await api(b,'recover-rejoin',{group,confirm:true}))).status,'active');
+ assert.equal(b.local.prepare('SELECT secret FROM gm_local WHERE group_id=?').get(group).secret,stage.secret);
+ assert.equal(b.local.prepare('SELECT count(*) n FROM gm_rejoin_pending').get().n,0);
+ assert.equal((await sync(b,group)).status,'synced');
+});

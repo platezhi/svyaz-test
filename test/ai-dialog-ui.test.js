@@ -1,0 +1,45 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+const source=app.slice(app.indexOf('// Separate owner-only AI chats'),app.indexOf('function select(c,open=true)'));
+function element(tag,text='',className=''){
+ return {tag,textContent:text||'',className,children:[],value:'',dataset:{},attrs:{},hidden:false,scrollTop:0,scrollHeight:100,classList:{add(){}},append(...items){for(const item of items){this.children=this.children.filter(x=>x!==item);this.children.push(item);}},replaceChildren(...items){this.children=items;},remove(){this.removed=true;},before(e){this.beforeEntry=e;},setAttribute(k,v){this.attrs[k]=v;}};
+}
+const find=(e,p)=>p(e)?e:e.children.map(x=>find(x,p)).find(Boolean);
+function fixture(enabled=true){
+ const names=['gpt','grok','claude','gemini','deepseek'],agentInfo=Object.fromEntries(names.map(p=>[p,{name:p==='gpt'?'GPT':p[0].toUpperCase()+p.slice(1)}]));
+ const es={contacts:element('nav'),app:element('main'),modal:element('dialog'),'modal-body':element('section'),'modal-title':element('h2'),'home-search-input':element('input')};
+ let allow=false,requests=[],turns=[],counter=0;
+ const key='a'.repeat(32),config={configured:true,limit:10,used:0},contacts=[{id:'person',name:'Вова',peer:'https://peer',last_message_at:1,unread:2}];
+ const ctx=vm.createContext({key,agentInfo,contacts,active:null,homeSection:'chats',contactRenderSig:'',chatCache:new Map(),storageByChat:{},callUsageByContact:{},groupsMvpEntry:{hidden:false},chatWeight:()=>0,contactCallBytes:()=>0,uniqueContactCards:()=>contacts,callBytes:()=>'',paintAvatar(){},contactMatches:(c,q)=>c.name.includes(q),node:element,btn:(text,fn,cl)=>({...element('button',text,cl),onclick:fn}),aiAvatar:()=>element('span'),$:id=>es[id],id:()=>String(++counter),confirm:()=>{throw Error('Unexpected extra confirmation');},composerHasObject:s=>s.includes('\uFFFC'),composerObjectHint:'Стикер',toast(){},showAgentConfig(){},showContactProfile(){},setHomeSection(){},renderCallHistory(){},select(){},
+  modal(title,...children){es.modal.open=true;es['modal-title'].textContent=title;es['modal-body'].replaceChildren(...children);},
+  api:async(path,body)=>{
+   requests.push({path,body});if(!enabled){const e=Error('disabled');e.status=404;throw e;}
+   if(path==='ai-dialogs/list')return {version:1,sources:[{id:'personal',name:'Личные'},{id:'ai',name:'ИИ'},{id:'telegram',name:'Telegram'}],dialogs:names.map(p=>({source:'ai',provider:p,configured:p==='gpt',updated:turns.length&&p==='gpt'?2:0}))};
+   if(path.startsWith('ai-dialogs/history'))return {config,turns,more:false};
+   if(path==='ai-dialogs/send'){turns=[{id:body.id,prompt:body.prompt,answer:'тест-ответ',status:'answered',created:2}];return {turn:turns[0]};}
+   throw Error(path);
+  }});
+ vm.runInContext(source+'\nglobalThis.testUI={refresh:aiDialogRefresh,render:renderContacts,reset:aiDialogReset,filterBar:aiDialogFilterBar,select:showAiDialog};',ctx);
+ return {es,ctx,ui:ctx.testUI,requests,allow:()=>{allow=true;},click:async(e,label)=>{const x=find(e,y=>y.tag==='button'&&y.textContent===label);assert.ok(x,label);return x.onclick();}};
+}
+test('source filter, search and unread contact preserved; AI chooser explicit send, no additional popup, placeholder guard and isolated payload',async()=>{
+ const f=fixture();await f.ui.refresh();const {es}=f;
+ assert.deepEqual(es.contacts.beforeEntry.children.map(x=>x.textContent),['Все','Личные','ИИ']);
+ assert.ok(find(es.contacts,e=>e.textContent==='Вова'));assert.ok(find(es.contacts,e=>e.className==='unread-badge'&&e.textContent==='2'));assert.ok(find(es.contacts,e=>e.textContent==='GPT'));
+ await f.click(es.contacts.beforeEntry,'Личные');assert.ok(find(es.contacts,e=>e.textContent==='Вова'));assert.equal(find(es.contacts,e=>e.textContent==='GPT'),undefined);
+ await f.click(es.contacts.beforeEntry,'ИИ');assert.equal(find(es.contacts,e=>e.textContent==='Вова'),undefined);assert.ok(f.ctx.groupsMvpEntry.hidden);
+ es['home-search-input'].value='no match';f.ui.render();assert.equal(find(es.contacts,e=>e.textContent==='GPT'),undefined);
+ es['home-search-input'].value='';f.ui.render();
+ await f.click(es.contacts,'Новый диалог ИИ');assert.ok(find(es['modal-body'],e=>e.textContent==='Grok'));
+ await f.ui.select('gpt');assert.equal(es['modal-title'].textContent,'Диалог · GPT');
+ const field=find(es['modal-body'],e=>e.tag==='textarea');field.value='\uFFFC';field.oninput();
+ await f.click(es['modal-body'],'Отправить');assert.equal(f.requests.filter(r=>r.body).length,0);
+ field.value='Привет';field.oninput();await f.click(es['modal-body'],'Отправить');const writes=f.requests.filter(r=>r.body);assert.equal(writes.length,1);assert.equal(writes[0].body.provider,'gpt');assert.equal(writes[0].body.prompt,'Привет');assert.equal(writes[0].body.consent,true);assert.equal(writes[0].body.contact,undefined);assert.ok(find(es['modal-body'],e=>e.textContent==='тест-ответ'));
+ f.ui.reset();assert.ok(es.contacts.beforeEntry.removed);
+});
+test('flag off preserves normal contacts and no AI controls',async()=>{
+ const f=fixture(false);await f.ui.refresh();f.ui.render();assert.equal(f.es.contacts.beforeEntry,undefined);assert.ok(find(f.es.contacts,e=>e.textContent==='Вова'));assert.equal(find(f.es.contacts,e=>e.textContent==='Новый диалог ИИ'),undefined);
+});

@@ -6,14 +6,15 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {Miniflare,Log,LogLevel,convertV4MiniflareOptions} from 'miniflare';
 const migrationDir=new URL('../migrations/',import.meta.url);
-const groupFile='0021_groups_mvp.sql';
+const groupFile='0021_groups_mvp.sql',issuanceFile='0024_groups_issuance.sql';
 function parseStatements(source){
 const parsed=spawnSync('python',['-c',"import sqlite3,sys,json\na=[];buf=''\nfor line in sys.stdin:\n buf+=line\n if sqlite3.complete_statement(buf): a.append(buf);buf=''\nif buf.strip() and not all(x.strip().startswith('--') for x in buf.splitlines() if x.strip()): raise Exception('incomplete migration')\nprint(json.dumps(a))"],{input:source,encoding:'utf8'});
 assert.equal(parsed.status,0,parsed.stderr);return JSON.parse(parsed.stdout);
 }
-const baseStatements=parseStatements(readdirSync(migrationDir).filter(f=>f.endsWith('.sql')&&f!==groupFile).sort().map(f=>readFileSync(new URL(f,migrationDir),'utf8')).join('\n'));
+const baseStatements=parseStatements(readdirSync(migrationDir).filter(f=>f.endsWith('.sql')&&f!==groupFile&&f!==issuanceFile).sort().map(f=>readFileSync(new URL(f,migrationDir),'utf8')).join('\n'));
 const groupStatements=parseStatements(readFileSync(new URL(groupFile,migrationDir),'utf8'));
-const nodes=new Map(),origins=new Map(),outbound=[],runtimeLogs=[];let dropJoinAck=false,denyJoin=false;
+const issuanceStatements=parseStatements(readFileSync(new URL(issuanceFile,migrationDir),'utf8'));
+const nodes=new Map(),origins=new Map(),outbound=[],runtimeLogs=[];let dropJoinAck=false,denyJoin=false,offlineJoin=false;
 const keyHash=async v=>Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v))).toString('hex');
 function request(n,path,body,auth=n.key){return n.mf.dispatchFetch(n.origin+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+auth,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});}
 const ok=async (r,status=200)=>{assert.equal(r.status,status,'unexpected status '+r.status);return r.json();};
@@ -29,6 +30,7 @@ try{
     const u=new URL(incoming.url),target=origins.get(u.origin);if(!target)throw Error('synthetic test blocked external request');
     const body=incoming.method==='GET'||incoming.method==='HEAD'?undefined:await incoming.text();
     outbound.push({url:u.href,body,authorization:incoming.headers.get('authorization')});
+    if(offlineJoin&&u.pathname==='/federation/groups/join')throw Error('synthetic offline join');
     if(denyJoin&&u.pathname==='/federation/groups/join')return new Response(JSON.stringify({code:'group_denied'}),{status:403,headers:{'content-type':'application/json'}});
     const response=await target.mf.dispatchFetch(u.href,{method:incoming.method,headers:incoming.headers,body,redirect:'error'});if(dropJoinAck&&u.pathname==='/federation/groups/join'){dropJoinAck=false;await response.text();throw Error('synthetic lost join acknowledgement');}return response;
    }
@@ -43,8 +45,17 @@ try{
  const personal=await ok(await request(a,'/api/invite',{})),pair=(await ok(await request(b,'/api/connect',{link:personal.link}))).id;
  await ok(await request(a,'/api/send',{contact:pair,id:id(9),text:'Before migration'}));
  const seedA=await ok(await request(a,'/api/sync')),seedB=await ok(await request(b,'/api/sync'));
- // Model the installed 1.9.16 D1 upgrade: 0018 and 0022 already exist, 0021 arrives afterward.
+ // Model existing 1.9.21 with 0021/0022/0023 and populated personal rows; then apply 0024.
  for(const n of nodes.values())for(const statement of groupStatements)await n.db.prepare(statement).run();
+ const oldGroup=id(101),oldMember=id(102),oldInvite=id(103);
+ await a.db.prepare('INSERT INTO gm_groups(id,origin,owner_member,title,created) VALUES(?,?,?,?,?)').bind(oldGroup,a.origin,oldMember,'Existing',Date.now()).run();
+ await a.db.prepare("INSERT INTO gm_members(group_id,member_id,origin,name,role,status) VALUES(?,?,?,?,'admin','active')").bind(oldGroup,oldMember,a.origin,'A').run();
+ await a.db.prepare("INSERT INTO gm_events(group_id,seq,actor,client_id,kind,body,created) VALUES(?,1,?,?,'create',?,?)").bind(oldGroup,oldMember,id(104),JSON.stringify({title:'Existing',avatar:null}),Date.now()).run();
+ await a.db.prepare("INSERT INTO gm_members(group_id,member_id,origin,invite_hash,contact_id,name,role,status,expires) VALUES(?,?,?,?,?,'','member','invited',?)").bind(oldGroup,oldInvite,b.origin,'f'.repeat(64),pair,Date.now()+60000).run();
+ for(const n of nodes.values())for(const statement of issuanceStatements)await n.db.prepare(statement).run();
+ const migrated=await ok(await api(a,'state',{group:oldGroup}));assert.equal(migrated.group.title,'Existing');assert.equal(migrated.events.length,1);assert.equal(migrated.invitations[0].recoverable,false);
+ assert.equal((await api(a,'recover-invite',{group:oldGroup,member:oldInvite})).status,409);
+ assert.equal((await ok(await api(a,'revoke-invite',{group:oldGroup,member:oldInvite,confirm:true}))).status,'revoked');
  assert.equal((await ok(await request(a,'/api/sync?since='+seedA.token))).unchanged,true);
  assert.equal((await ok(await request(b,'/api/sync?since='+seedB.token))).unchanged,true);
  assert.equal((await ok(await request(b,'/api/messages?contact='+pair))).messages[0].body,'Before migration');
@@ -52,8 +63,16 @@ try{
  assert.equal((await request(a,'/api/groups/list',{},'wrong-key')).status,401);
  const ar=await ok(await request(a,'/api/sync')),br=await ok(await request(b,'/api/sync'));
  assert.equal((await api(a,'create',{title:'No consent'})).status,400);
- const created=await ok(await api(a,'create',{title:'Local workerd group',consent:true})),group=created.group.id;
- const invite=(await ok(await api(a,'invite',{group,contact:pair}))).invite;
+ const createBody={title:'Local workerd group',consent:true,requestId:id(105)};
+ const [created,createdAgain]=await Promise.all([api(a,'create',createBody),api(a,'create',createBody)]).then(rs=>Promise.all(rs.map(r=>ok(r))));const group=created.group.id;assert.equal(createdAgain.group.id,group);
+ assert.equal((await api(a,'create',{...createBody,title:'Conflict'})).status,409);
+ const inviteParams={group,contact:pair,requestId:id(106)};
+ const [issued,replayed]=await Promise.all([api(a,'invite',inviteParams),api(a,'invite',inviteParams)]).then(rs=>Promise.all(rs.map(r=>ok(r))));assert.deepEqual(issued,replayed);
+ const discarded=issued.invite;assert.deepEqual((await ok(await api(a,'recover-invite',{group,member:discarded.member}))).invite,discarded);
+ assert.equal((await ok(await api(a,'revoke-invite',{group,member:discarded.member,confirm:true}))).status,'revoked');
+ assert.equal((await ok(await api(a,'revoke-invite',{group,member:discarded.member,confirm:true}))).status,'revoked');
+ assert.equal((await api(a,'invite',inviteParams)).status,409);
+ const invite=(await ok(await api(a,'invite',{group,contact:pair,requestId:id(107)}))).invite;assert.notEqual(invite.nonce,discarded.nonce);
  assert.equal(invite.v,3);assert.ok(invite.nonce&&!invite.secret);
  assert.equal((await request(a,'/federation/groups/join',{group,member:invite.member,from:b.origin,name:'Wrong'},invite.nonce)).status,403);
  assert.equal((await api(b,'accept',{invite,consent:false})).status,400);
@@ -114,5 +133,26 @@ try{
  assert.equal((await request(a,'/federation/groups/sync',{group,member:next.member,from:b.origin,cursor:0},token)).status,403);
  assert.ok(!JSON.stringify(runtimeLogs).includes(staged.secret)&&!JSON.stringify(runtimeLogs).includes(joinKey));
 
- console.log('PASS actual Workerd + D1 (3 synthetic nodes): additive 0021 after populated 0022, disabled/auth, v3 stolen nonce + distinct active token, bidirectional group text, concurrent seq and catch-up, personal sync isolation, local clear, revoke, P1 tampered primary/rejoin recovery, lost-ACK rejoin after definitive denial with exact active token, credential URL/body/log checks.');
+ await ok(await api(a,'event',{group,clientId:id(108),kind:'message',body:{text:'TTL old history'}}));await ok(await api(b,'sync',{group}));
+ await ok(await api(a,'event',{group,clientId:id(109),kind:'kick',target:next.member,body:{}}));await ok(await api(b,'sync',{group}));
+ const ttl=(await ok(await api(a,'invite',{group,contact:pair,requestId:id(110)}))).invite;
+ dropJoinAck=true;assert.equal((await ok(await api(b,'accept',{invite:ttl,consent:true,rejoinConfirm:true}))).status,'rejoin-waiting');
+ const ttlStage=await b.db.prepare('SELECT secret FROM gm_rejoin_pending WHERE group_id=?').bind(group).first();assert.ok(ttlStage?.secret);
+ await b.db.prepare('UPDATE gm_rejoin_pending SET expires=0 WHERE group_id=?').bind(group).run();
+ assert.ok((await ok(await api(b,'state',{group}))).events.some(e=>e.body.text==='TTL old history'));
+ assert.equal((await ok(await api(b,'recover-rejoin',{group,confirm:true}))).status,'active');
+ assert.equal((await b.db.prepare('SELECT secret FROM gm_local WHERE group_id=?').bind(group).first()).secret,ttlStage.secret);
+ assert.equal((await b.db.prepare('SELECT count(*) n FROM gm_rejoin_pending WHERE group_id=?').bind(group).first()).n,0);
+ for(const x of outbound.filter(x=>new URL(x.url).pathname.startsWith('/federation/groups/'))){assert.equal(new URL(x.url).search,'');assert.ok(!x.url.includes(ttlStage.secret)&&!x.body.includes(ttlStage.secret)&&!x.body.includes(shared)&&!x.body.includes(ttl.nonce));}
+ assert.ok(!JSON.stringify(runtimeLogs).includes(ttlStage.secret)&&!JSON.stringify(runtimeLogs).includes(ttl.nonce)&&!JSON.stringify(runtimeLogs).includes(discarded.nonce));
+ await ok(await api(a,'event',{group,clientId:id(111),kind:'message',body:{text:'TTL closed history'}}));await ok(await api(b,'sync',{group}));
+ await ok(await api(a,'event',{group,clientId:id(112),kind:'kick',target:ttl.member,body:{}}));await ok(await api(b,'sync',{group}));
+ const closing=(await ok(await api(a,'invite',{group,contact:pair,requestId:id(113)}))).invite;
+ offlineJoin=true;assert.equal((await ok(await api(b,'accept',{invite:closing,consent:true,rejoinConfirm:true}))).status,'rejoin-waiting');offlineJoin=false;
+ await b.db.prepare('UPDATE gm_rejoin_pending SET expires=0 WHERE group_id=?').bind(group).run();
+ assert.equal((await ok(await api(b,'recover-rejoin',{group,confirm:true}))).status,'rejoin-closed');
+ assert.equal((await a.db.prepare('SELECT status FROM gm_members WHERE member_id=?').bind(closing.member).first()).status,'refused');
+ assert.ok((await ok(await api(b,'state',{group}))).events.some(e=>e.body.text==='TTL closed history'));
+ console.log('PASS P2 additive 0024 with old group, concurrent issuance receipts, revoke/reissue, TTL lost-ACK recovery, no new credential leakage.');
+ console.log('PASS actual Workerd + D1 (3 synthetic nodes): additive 0021 and 0024 after populated 0022/0023, disabled/auth, v3 stolen nonce + distinct active token, bidirectional group text, concurrent seq and catch-up, personal sync isolation, local clear, revoke, P1 tampered primary/rejoin recovery, lost-ACK rejoin after definitive denial with exact active token, credential URL/body/log checks.');
 }finally{await Promise.allSettled([...nodes.values()].map(n=>n.mf.dispose()));}
