@@ -24,7 +24,7 @@ try{
  for(const letter of ['a','b','c']){
   const origin='https://'+letter+'.group-workerd.workers.dev',key=letter.repeat(32);
   const mf=new Miniflare(convertV4MiniflareOptions({log:new Log(LogLevel.NONE),handleStructuredLogs:entry=>runtimeLogs.push(entry),telemetry:{enabled:false},cf:false,logRequests:false,workers:[{
-   name:'synthetic-'+letter,unsafeRegisterWorker:false,modules:true,scriptPath:fileURLToPath(new URL('../src/worker.js',import.meta.url)),compatibilityDate:'2026-12-01',compatibilityFlags:['global_fetch_strictly_public','fetch_redirect_error'],
+   name:'synthetic-'+letter,unsafeRegisterWorker:false,modulesRoot:fileURLToPath(new URL('../',import.meta.url)),modules:[{type:'ESModule',path:'src/worker.js'},{type:'ESModule',path:'src/receiver.js'},{type:'ESModule',path:'public/office-artifacts.js'}],compatibilityDate:'2026-12-01',compatibilityFlags:['global_fetch_strictly_public','fetch_redirect_error'],
    bindings:{OWNER_KEY:key,...(letter==='c'?{}:{SVYAZ_GROUPS_MVP:'1'})},d1Databases:{DB:'groups-smoke-'+letter},
    outboundService:async incoming=>{
     const u=new URL(incoming.url),target=origins.get(u.origin);if(!target)throw Error('synthetic test blocked external request');
