@@ -16,6 +16,64 @@ const err=(message,status=400)=>json({error:message},status);
 const bearer=r=>r.headers.get('authorization')?.replace(/^Bearer /,'')||'';
 async function same(a,b) {if(typeof a!=='string'||typeof b!=='string'||a.length>512||b.length>512)return false;const [x,y]=await Promise.all([crypto.subtle.digest('SHA-256',encoder.encode(a)),crypto.subtle.digest('SHA-256',encoder.encode(b))]);let d=0;for(let i=0;i<32;i++)d|=new Uint8Array(x)[i]^new Uint8Array(y)[i];return d===0;}
 async function payload(r){if(!(r.headers.get('content-type')||'').includes('application/json'))throw Error('Неверный формат');const reader=r.body?.getReader();if(!reader)throw Error('Нет данных');let parts=[],length=0;while(true){const {done,value}=await reader.read();if(done)break;length+=value.length;if(length>24000){await reader.cancel();throw Error('Слишком большой запрос');}parts.push(value);}const all=new Uint8Array(length);let off=0;for(const p of parts){all.set(p,off);off+=p.length;}const result=JSON.parse(new TextDecoder().decode(all));if(!result||typeof result!=='object'||Array.isArray(result))throw Error('Неверный запрос');return result;}
+// Optional edge limiter. No attacker-controlled rate rows are ever written to D1.
+// IP identifies a source bucket, not a user or federation peer; never use XFF/from.
+const FEDERATION_PATHS=new Set(['/federation/message','/federation/read','/federation/profile','/federation/e2ee-key','/federation/e2ee-ready','/federation/accept','/federation/pair-check','/federation/reconnect','/federation/reconnect-verify','/federation/call','/federation/media-capabilities','/federation/media-start','/federation/media-part','/federation/media-finish']);
+const rateEnabled=env=>env.RATE_LIMIT_MVP_ENABLED==='1'&&typeof env.RATE_LIMIT_MVP_KEY==='string'&&env.RATE_LIMIT_MVP_KEY.length>=32&&env.RATE_LIMIT_MVP_KEY.length<=512;
+function directEdgeIdentity(r){
+ // Same-zone x-real-ip can change and cross-zone Worker requests share a fixed IP.
+ // Neither missing edge context nor shared/subrequest identity gets a global bucket.
+ if(!r.cf||r.headers.has('cf-worker')||r.headers.has('cf-ew-via'))return null;
+ const ip=r.headers.get('cf-connecting-ip');if(!ip||ip.length>45)return null;
+ if(/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)){
+  const octets=ip.split('.').map(Number);return octets.every(x=>x<=255)?octets.join('.'):null;
+ }
+ if(!/^[0-9a-fA-F:.]+$/.test(ip)||!ip.includes(':'))return null;
+ try{
+  const parsed=new URL('https://['+ip+']/').hostname;
+  if(parsed==='[2a06:98c0:3600::103]')return null;
+  const mapped=/^\[::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\]$/.exec(parsed);
+  if(mapped){const a=parseInt(mapped[1],16),b=parseInt(mapped[2],16);return [a>>>8,a&255,b>>>8,b&255].join('.');}
+  return parsed;
+ }catch{return null;}
+}
+async function rateGate(env,binding,identity){
+ if(!rateEnabled(env)||!identity||typeof env[binding]?.limit!=='function')return null;
+ try{
+  const key=await crypto.subtle.importKey('raw',encoder.encode(env.RATE_LIMIT_MVP_KEY),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const digest=new Uint8Array(await crypto.subtle.sign('HMAC',key,encoder.encode('svyaz-rate-v1:'+binding+':'+identity)));
+  const opaque=Array.from(digest,n=>n.toString(16).padStart(2,'0')).join('');
+  const decision=await env[binding].limit({key:opaque});
+  if(decision?.success===false)return Response.json({error:'Слишком много запросов. Повторите позже.'},{status:429,headers:{...baseHeaders,'Retry-After':'60'}});
+ }catch{} // Limiter failure must not become an outage or grant authentication.
+ return null;
+}
+function requestBounds(r,max,type){
+ const length=r.headers.get('content-length');
+ if(length!==null&&(!/^\d{1,12}$/.test(length)||Number(length)>max))return err('Слишком большой запрос',413);
+ if(!(r.headers.get('content-type')||'').toLowerCase().startsWith(type))return err('Неверный формат',400);
+ return null;
+}
+async function federationPreflight(r,env,url){
+ if(!FEDERATION_PATHS.has(url.pathname))return err('Не найдено',404);
+ if(!validSecret(bearer(r)))return err('Нет доступа',403);
+ const part=url.pathname==='/federation/media-part';
+ const bounds=requestBounds(r,part?MEDIA_PART:24000,part?'application/octet-stream':'application/json');if(bounds)return bounds;
+ // This budget only protects indexed auth lookups from direct edge traffic.
+ // Worker traffic cannot safely share a source bucket; authenticate it first.
+ return await rateGate(env,'FED_SOURCE_RATE',directEdgeIdentity(r));
+}
+function federationShape(path,b){
+ // Only cheap syntactic checks here; cryptographic and database-dependent checks
+ // remain in each original authenticated handler.
+ if(path==='/federation/message'&&(!validId(b.messageId)||typeof b.text!=='string'||!b.text.length||b.text.length>23000))return err('Неверное сообщение',403);
+ if(path==='/federation/call'&&!validCall(b))return err('Неверный звонок',403);
+ if(path==='/federation/read'&&(!Array.isArray(b.receipts)||!b.receipts.length||b.receipts.length>100))return err('Неверные подтверждения прочтения',403);
+ if((path==='/federation/media-start'||path==='/federation/media-finish')&&!validId(b.messageId))return err('Неверное вложение');
+ if(path==='/federation/media-start'&&!mediaMeta(b))return err('Неверный файл или размер (до 4 МБ)');
+ return null;
+}
+const contactRate=(env,id,path)=>rateGate(env,path.startsWith('/federation/media-')?'FED_MEDIA_RATE':'FED_CONTACT_RATE',id);
 const first=(db,q,...args)=>db.prepare(q).bind(...args).first();
 const rows=async(db,q,...args)=>(await db.prepare(q).bind(...args).all()).results;
 const run=(db,q,...args)=>db.prepare(q).bind(...args).run();
@@ -540,9 +598,10 @@ async function mediaNotify(db,origin,ctx){const work=notifyPush(db,origin).catch
 async function isDeletedIncoming(db,contact,id){return !!await first(db,'SELECT 1 FROM deleted_message_ids WHERE contact=? AND id=?',contact,id);}
 async function mediaFederatedPart(r,env,url){
  const db=env.DB,q=url.searchParams,contact=q.get('id'),id=q.get('messageId'),peer=safePeer(q.get('from')),n=Number(q.get('part'));
- if(!validId(contact)||!validId(id)||!q.has('part')||!validSecret(bearer(r)))return err('Нет доступа',403);
- const c=await first(db,'SELECT * FROM contacts WHERE id=?',contact);if(!c||c.archived||!peer||c.peer!==peer||!await same(c.secret,bearer(r)))return err('Нет доступа',403);
+ if(!validId(contact)||!validId(id)||!q.has('part')||!peer||peer===url.origin||!validSecret(bearer(r)))return err('Нет доступа',403);
  if(!Number.isSafeInteger(n)||n<0||n>=Math.ceil(MEDIA_LIMIT/MEDIA_PART))return err('Неверный номер фрагмента');
+ const c=await first(db,'SELECT * FROM contacts WHERE id=?',contact);if(!c||c.archived||c.peer!==peer||!await same(c.secret,bearer(r)))return err('Нет доступа',403);
+ const limited=await contactRate(env,c.id,url.pathname);if(limited)return limited;
  if(await isDeletedIncoming(db,c.id,id))return json({ok:true});
  if(await mediaBlocked(db,c.id))return mediaSecureError();
  const m=await first(db,"SELECT * FROM media_items WHERE contact=? AND id=? AND direction='in'",contact,id);
@@ -775,11 +834,12 @@ function requireRepairEncryption(db,id,old,peer,secret,required){
 // A supplied 'from' string is not proof that the remote owner confirmed.
 // The issuer calls back to the actual target server, which must hold an
 // authenticated owner-created outbound repair claim for the same fresh ID.
-async function verifyRepairClaim(db,peer,b,secret){
+async function verifyRepairClaim(db,peer,b,secret,env){
  const claim=await first(db,'SELECT invite_id,repair_proof,repair_old FROM invitation_attempts WHERE peer=? AND expires>?',peer,Date.now());
  if(!claim||claim.invite_id!==b.id||!validId(claim.repair_old)||!await same(claim.repair_proof,await mediaHash(encoder.encode(secret))))return err('Нет подтверждённой попытки восстановления',403);
  const old=await repairCandidate(db,claim.repair_old);
  if(!old||old.peer!==peer)return err('Подключение изменилось',409);
+ const limited=await contactRate(env,old.id,'/federation/reconnect-verify');if(limited)return limited;
  return json({approved:true,requireSecure:!!(await e2eeState(db,old.id)).secure});
 }
 async function acceptRepairInvite(db,origin,c,peer,b){
@@ -837,7 +897,11 @@ async function connectRepairInvite(db,origin,profile,b){
   complete=true;return json({id,reconnected:true});
  }finally{if(complete)await run(db,'DELETE FROM invitation_attempts WHERE peer=? AND claim=?',peer,claim);}
 }
-async function federation(r,env,url,ctx){const db=env.DB,b=await payload(r);if(!validId(b.id)||!validSecret(bearer(r)))return err('Нет доступа',403);const peer=safePeer(b.from);if(!peer||peer===url.origin)return err('Неверный адрес');if(url.pathname==='/federation/reconnect-verify')return await verifyRepairClaim(db,peer,b,bearer(r));const c=await first(db,'SELECT * FROM contacts WHERE id=?',b.id);if(!c||!await same(c.secret,bearer(r)))return err('Нет доступа',403);
+async function federation(r,env,url,ctx){const db=env.DB;let b;try{b=await payload(r);}catch{return err('Неверный формат или слишком большой запрос',400);}if(!validId(b.id)||!validSecret(bearer(r)))return err('Нет доступа',403);const peer=typeof b.from==='string'&&safePeer(b.from);if(!peer||peer===url.origin)return err('Неверный адрес');const shape=federationShape(url.pathname,b);if(shape)return shape;if(url.pathname==='/federation/reconnect-verify')return await verifyRepairClaim(db,peer,b,bearer(r),env);const c=await first(db,'SELECT * FROM contacts WHERE id=?',b.id);if(!c||!await same(c.secret,bearer(r)))return err('Нет доступа',403);
+ // A guessed contact/from never charges that contact's allowance. Invitations
+ // without an established peer remain authenticated by their random secret.
+ if(c.peer&&c.peer!==peer)return err('Нет доступа',403);
+ const limited=await contactRate(env,c.id,url.pathname);if(limited)return limited;
  if(url.pathname==='/federation/pair-check')return c.peer===peer&&!c.archived?json({paired:true}):err('Нет доступа',403);
  if(url.pathname==='/federation/reconnect')return await acceptRepairInvite(db,url.origin,c,peer,b);
  if(c.archived)return err('Это архивное подключение',409);
@@ -1558,10 +1622,9 @@ export default {async scheduled(_event,env,ctx){if(receiverEnabled(env)&&Number.
  if(p==='/sw.js'&&r.method==='GET')return new Response(pushScript,{headers:{...baseHeaders,'Content-Type':'application/javascript; charset=utf-8','Service-Worker-Allowed':'/'}});
  if(!p.startsWith('/api/')&&!p.startsWith('/federation/')){const res=await env.ASSETS.fetch(r);const h=new Headers(res.headers);for(const [k,v] of Object.entries(baseHeaders))h.set(k,v);return new Response(res.body,{status:res.status,headers:h});}
  if(p.startsWith('/federation/groups/'))return await gmFederation(r,env,url);
- if(p==='/federation/media-part')return r.method==='POST'?await mediaFederatedPart(r,env,url):err('Метод не поддерживается',405);
- if(p.startsWith('/federation/'))return r.method==='POST'?await federation(r,env,url,ctx):err('Метод не поддерживается',405);
+ if(p.startsWith('/federation/')){if(r.method!=='POST')return err('Метод не поддерживается',405);const limited=await federationPreflight(r,env,url);if(limited)return limited;return p==='/federation/media-part'?await mediaFederatedPart(r,env,url):await federation(r,env,url,ctx);}
  if(typeof env.OWNER_KEY!=='string'||env.OWNER_KEY.length<24||env.OWNER_KEY==='REPLACE_WITH_YOUR_OWN_RANDOM_KEY')return err('Установите секрет OWNER_KEY в Cloudflare (минимум 24 символа)',503);
- if(!await same(bearer(r),env.OWNER_KEY))return err('Неверный личный ключ',401);
+ if(!await same(bearer(r),env.OWNER_KEY)){const limited=await rateGate(env,'LOGIN_FAILURE_RATE',directEdgeIdentity(r));return limited||err('Неверный личный ключ',401);}
  if(p==='/api/grok-access')return await checkGrokAccess(r,env,url);
  if(p.startsWith('/api/receiver/'))return await receiverOwner(r,env,url,json);
  if(p.startsWith('/api/ai-dialogs/'))return await aiDialogOwner(r,env,url);
