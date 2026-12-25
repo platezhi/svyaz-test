@@ -29,6 +29,7 @@
     "fetch_redirect_error"
   ],
   "vars": {
-    "SVYAZ_GROUPS_MVP": "1"
+    "SVYAZ_GROUPS_MVP": "1",
+    "SVYAZ_AI_CHANNELS": "1"
   }
 }
