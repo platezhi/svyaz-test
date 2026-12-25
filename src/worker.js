@@ -1,3 +1,4 @@
+import {imageGenerationEnabled,privateImageOwner} from './image-generation.js';
 import {receiverEnabled,receiverIngress,receiverOwner,pruneReceiverEvents} from './receiver.js';
 import {parseOfficeArtifact} from '../public/office-artifacts.js';
 import {groupAiOwner} from './group-ai.js';
@@ -668,7 +669,7 @@ async function aiDialogOwner(r,env,url){
   const beforeId=url.searchParams.get('beforeId'),beforeAt=url.searchParams.get('before'),created=Number(beforeAt);
   if((beforeId!==null||beforeAt!==null)&&(!validId(beforeId)||!Number.isSafeInteger(created)||created<=0))return err('Неверный курсор');
   const history=await aiDialogHistory(db,p,beforeId?{id:beforeId,created}:null);
-  return json({...history,...(aiOfficeEnabled(env)?{officeArtifacts:1}:{}),...(aiAnalysisEnabled(env)?{attachmentAnalysis:{version:1,model:history.config.model,formats:aiAnalysisFormats(p,history.config.model),imageMax:AI_ANALYSIS_IMAGE_MAX,textMax:AI_ANALYSIS_TEXT_MAX,...(env.SVYAZ_AI_OFFICE_INPUT==='1'?{officeInput:{version:1,maxBytes:1048576,formats:['application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']}}:{})}}:{})});
+  return json({...history,...(p==='gpt'&&imageGenerationEnabled(env)&&await first(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='ai_image_jobs'")?{imageGeneration:1}:{}),...(aiOfficeEnabled(env)?{officeArtifacts:1}:{}),...(aiAnalysisEnabled(env)?{attachmentAnalysis:{version:1,model:history.config.model,formats:aiAnalysisFormats(p,history.config.model),imageMax:AI_ANALYSIS_IMAGE_MAX,textMax:AI_ANALYSIS_TEXT_MAX,...(env.SVYAZ_AI_OFFICE_INPUT==='1'?{officeInput:{version:1,maxBytes:1048576,formats:['application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']}}:{})}}:{})});
  }
  if(r.method==='POST'&&route==='/api/ai-dialogs/read')return aiDialogRead(db,await payload(r));
  if(r.method==='POST'&&route==='/api/ai-dialogs/analyze'){
@@ -1898,6 +1899,7 @@ export default {async scheduled(_event,env,ctx){if(receiverEnabled(env)&&Number.
  if(!await same(bearer(r),env.OWNER_KEY)){const limited=await rateGate(env,'LOGIN_FAILURE_RATE',directEdgeIdentity(r));return limited||err('Неверный личный ключ',401);}
  if(p==='/api/grok-access')return await checkGrokAccess(r,env,url);
  if(p.startsWith('/api/receiver/'))return await receiverOwner(r,env,url,json);
+ if(p.startsWith('/api/ai-image/'))return await privateImageOwner(r,env,url,{json,err,first,run,payload,config:gptConfig,openKey:openGptKey,validKey:validGptKey,redact:redactAgentText,baseHeaders});
  if(p.startsWith('/api/ai-dialogs/'))return await aiDialogOwner(r,env,url);
  if(p.startsWith('/api/channels/'))return await channelsOwner(r,env,url,{json,err,first,rows,run,payload});
  if(p.startsWith('/api/group-ai/'))return await groupAiOwner(r,env,url,{json,err,first,rows,run,payload,config:aiDialogConfig,validModel:(p,m)=>p==='gpt'?gptModels.has(m):otherProvider(p)&&otherAgentModels[p].includes(m),openKey:openGptKey,validKey:(p,s)=>p==='gpt'?validGptKey(s):validOtherAgentKey(p,s),redact:redactAgentText,call:callConfiguredAgent});
