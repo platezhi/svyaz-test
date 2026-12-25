@@ -27,5 +27,8 @@
   "compatibility_flags": [
     "global_fetch_strictly_public",
     "fetch_redirect_error"
-  ]
+  ],
+  "vars": {
+    "SVYAZ_GROUPS_MVP": "1"
+  }
 }
