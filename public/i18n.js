@@ -1,5 +1,6 @@
 // Interface strings only. Do not pass message bodies, contact names, or identifiers here.
 const english=Object.freeze({
+ "Ни Word, ни Excel не передаются: только весь извлечённый ниже текст и вопрос, без истории. Форматирование, метаданные, скрытые листы, строки и столбцы не включаются; формулы не передаются. Содержимое, скрытое оформлением, может стать видимым. Проверь извлечённый текст. Провайдер может хранить переданные данные по своим правилам; ответ может содержать фрагменты текста и сохранится в чате. API может списать средства.": "The Word or Excel file itself is not sent: only all extracted text below and your question, without history. Formatting, metadata, hidden sheets, rows and columns are omitted; formulas are not sent. Content hidden by formatting may become visible. Review the extracted text. The provider may retain it under its own policies; the answer may quote excerpts and stays in your chat. API charges may apply.",
  "Файл не готов к отправке. Выбери другой или убери файл.": "File is not ready to send. Choose another or remove it.",
  "Выбери файл заново или убери его. Автоповтора нет.": "Choose the file again or remove it. No automatic retry.",
  "Выбрать файл для анализа": "Choose attachment to analyze",

@@ -1,4 +1,4 @@
-import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.42-i18n1';
+import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.44-i18n1';
 let uiLanguage=initialLanguage(localStorage);
 const uiText=source=>translateUi(uiLanguage,source);
 const uiLocale=()=>localeCode(uiLanguage);
@@ -1243,34 +1243,37 @@ async function showAiDialog(p,before=null){
  const clearAttachment=()=>{attachmentSerial++;attachmentLoading=false;attachment=null;attachmentIssue='';const prior=aiDialogDrafts.get(p);if(prior?.attachmentIntent){if(field.value.trim())aiDialogDrafts.set(p,{text:field.value,id:id()});else aiDialogDrafts.delete(p);}attachmentPreview.replaceChildren();attachmentPreview.hidden=true;};
  const invalidateAttachment=message=>{clearAttachment();attachmentIssue=message;rememberAttachmentIntent();paintAttachment();};
  const analysisCap=()=>{const caps=data?.attachmentAnalysis;return caps?.version===1&&caps.model===data?.config?.model&&Array.isArray(caps.formats)&&caps.formats.length?caps:null;};
+ const officeInputCap=cap=>cap?.formats?.includes('text/plain')&&cap.officeInput?.version===1&&cap.officeInput.maxBytes===1048576&&Array.isArray(cap.officeInput.formats)?cap.officeInput:null;
+ const officeType=name=>/\.docx$/i.test(name)?'application/vnd.openxmlformats-officedocument.wordprocessingml.document':/\.xlsx$/i.test(name)?'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'';
+
  const paintAttachment=()=>{
   attachmentPreview.replaceChildren();attachmentPreview.hidden=!attachment&&!attachmentIssue;
   if(attachmentIssue){const note=node('small',attachmentIssue,'ai-chat-live');note.setAttribute('role','status');attachmentPreview.append(note,btn(uiText('Убрать файл'),()=>{clearAttachment();updateComposer();},'ai-chat-icon'));return;}
   if(!attachment)return;
-  const warning=node('small',uiText('Анализ: выбранный ИИ получит этот файл и вопрос без истории. Проверь личные сведения и метаданные. Провайдер может хранить переданные данные по своим правилам; ответ может содержать фрагменты файла и сохранится в чате. API может списать средства. Нажми отправить, чтобы подтвердить.'));
+  const warning=node('small',uiText(attachment.office?'Ни Word, ни Excel не передаются: только весь извлечённый ниже текст и вопрос, без истории. Форматирование, метаданные, скрытые листы, строки и столбцы не включаются; формулы не передаются. Содержимое, скрытое оформлением, может стать видимым. Проверь извлечённый текст. Провайдер может хранить переданные данные по своим правилам; ответ может содержать фрагменты текста и сохранится в чате. API может списать средства.':'Анализ: выбранный ИИ получит этот файл и вопрос без истории. Проверь личные сведения и метаданные. Провайдер может хранить переданные данные по своим правилам; ответ может содержать фрагменты файла и сохранится в чате. API может списать средства. Нажми отправить, чтобы подтвердить.'));
   const selected=node('small',attachment.name+' · '+attachment.size+' B · '+info.name+' / '+attachment.model);
   const remove=btn(uiText('Убрать файл'),()=>{clearAttachment();updateComposer();},'ai-chat-icon');
   attachmentPreview.append(selected,warning,remove);
   if(attachment.mime.startsWith('image/')){const image=node('img',undefined,'ai-chat-attachment-image');image.alt=uiText('Предпросмотр');image.src='data:'+attachment.mime+';base64,'+attachment.base64;attachmentPreview.append(image);}
-  else attachmentPreview.append(node('div',attachment.text.slice(0,400)+(attachment.text.length>400?'…':''),'ai-chat-attachment-excerpt'));
+  else attachmentPreview.append(node('div',attachment.office?attachment.text:attachment.text.slice(0,400)+(attachment.text.length>400?'…':''),'ai-chat-attachment-excerpt'));
  };
  attachmentInput.onchange=async()=>{
   const file=attachmentInput.files?.[0];attachmentInput.value='';if(!file||!current()||!analysisCap()||sending)return;
-  clearAttachment();const serial=attachmentSerial,caps=analysisCap(),mime=file.type||(/\.txt$/i.test(file.name)?'text/plain':'');attachmentLoading=true;rememberAttachmentIntent();updateComposer();
+  clearAttachment();const serial=attachmentSerial,caps=analysisCap(),officeMime=officeType(file.name),officeCap=officeInputCap(caps),mime=officeMime||file.type||(/\.txt$/i.test(file.name)?'text/plain':'');attachmentLoading=true;rememberAttachmentIntent();updateComposer();
   try{
-   const max=mime==='text/plain'?caps.textMax:caps.imageMax;
-   if(!caps.formats.includes(mime)||!Number.isSafeInteger(max)||file.size<1||file.size>max)throw Error(uiText('Недопустимый формат или размер файла'));
-   const raw=new Uint8Array(await file.arrayBuffer());
+   const max=officeMime?officeCap?.maxBytes:mime==='text/plain'?caps.textMax:caps.imageMax;
+   if((officeMime?(!officeCap?.formats.includes(mime)||!!file.type&&file.type!=='application/octet-stream'&&file.type!==mime):!caps.formats.includes(mime))||!Number.isSafeInteger(max)||file.size<1||file.size>max)throw Error(uiText('Недопустимый формат или размер файла'));
+   let raw=new Uint8Array(await file.arrayBuffer());
    if(!current()||serial!==attachmentSerial)return;
    if(!analysisCap()||analysisCap().model!==caps.model)throw Error('capability changed');
    if(raw.length!==file.size)throw Error(uiText('Недопустимый формат или размер файла'));
-   const doc=mime==='text/plain'?new TextDecoder('utf-8',{fatal:true}).decode(raw):null;
+   let sentMime=mime,doc=null;if(officeMime){const mod=await loadAiOfficeModule();doc=await mod.extractOfficeInput(raw,mime,{textMax:caps.textMax});raw=new TextEncoder().encode(doc);sentMime='text/plain';if(!officeInputCap(analysisCap()))throw Error('office not available');}else if(mime==='text/plain')doc=new TextDecoder('utf-8',{fatal:true}).decode(raw);
    if(doc!==null&&(!doc.trim()||/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(doc)||doc.includes('SVYAZ_E2EE1:')))throw Error(uiText('Недопустимый формат или размер файла'));
    if(mime==='image/png'&&(![137,80,78,71,13,10,26,10].every((v,i)=>raw[i]===v)||raw.length<45)||mime==='image/jpeg'&&(raw[0]!==255||raw[1]!==216||raw[2]!==255||raw.at(-2)!==255||raw.at(-1)!==217))throw Error(uiText('Недопустимый формат или размер файла'));
-   const base64=aiAnalysisB64(raw);if(mime!=='text/plain')await aiAnalysisDecodeImage(mime,raw,base64);
+   const base64=aiAnalysisB64(raw);if(sentMime!=='text/plain')await aiAnalysisDecodeImage(sentMime,raw,base64);
    if(!current()||serial!==attachmentSerial)return;
    if(!analysisCap()||analysisCap().model!==caps.model)throw Error('capability changed');
-   attachment={mime,base64,model:caps.model,name:String(file.name).slice(0,120),size:raw.length,text:doc};paintAttachment();
+   attachment={mime:sentMime,base64,model:caps.model,name:String(file.name).slice(0,120),size:raw.length,text:doc,office:!!officeMime};paintAttachment();
   }catch(e){if(current()&&serial===attachmentSerial){invalidateAttachment(uiText('Файл не готов к отправке. Выбери другой или убери файл.'));updateComposer();}}
   finally{if(current()&&serial===attachmentSerial){attachmentLoading=false;updateComposer();}}
  };
@@ -1280,8 +1283,8 @@ async function showAiDialog(p,before=null){
   field.disabled=!usable;send.disabled=!usable||loading||attachmentLoading||!!attachmentIssue||!field.value.trim();
   setup.hidden=!data||!!data.config?.configured;
   compose.hidden=!!data&&!data.config?.configured;
-  const cap=analysisCap();if(attachment&&(!cap||cap.model!==attachment.model)){invalidateAttachment(uiText('Файл не готов к отправке. Выбери другой или убери файл.'));send.disabled=true;}
-  attach.hidden=!cap;attach.disabled=!usable||loading||attachmentLoading;attachmentInput.accept=cap?.formats.join(',')||'';
+  const cap=analysisCap();if(attachment&&(!cap||cap.model!==attachment.model||attachment.office&&!officeInputCap(cap))){invalidateAttachment(uiText('Файл не готов к отправке. Выбери другой или убери файл.'));send.disabled=true;}
+  attach.hidden=!cap;attach.disabled=!usable||loading||attachmentLoading;attachmentInput.accept=cap?[...cap.formats,...(officeInputCap(cap)?.formats||[])].join(','):'';
   send.setAttribute('aria-label',uiText(attachment?'Отправить файл выбранному ИИ':'Отправить'));
   plus.hidden=data?.officeArtifacts!==1||!!attachment||attachmentLoading||!!attachmentIssue;
   if(plus.hidden)formatMenu.replaceChildren();else if(!formatMenu.childNodes?.length&&!(formatMenu.children?.length))formatMenu.append(fileHint,wordAction,sheetAction);
@@ -1347,7 +1350,7 @@ async function showAiDialog(p,before=null){
   if(artifactType&&(data.officeArtifacts!==1||formatMenu.hidden))return;
   const text=field.value.trim();if(!text)return;
   if(composerHasObject(text)){toast(uiText(composerObjectHint));return;}
-  const chosen=attachment;if(chosen&&(!analysisCap()||analysisCap().model!==chosen.model))return;
+  const chosen=attachment;if(chosen&&(!analysisCap()||analysisCap().model!==chosen.model||chosen.office&&!officeInputCap(analysisCap())))return;
   const previous=aiDialogDrafts.get(p),draft=!chosen&&previous?.text===field.value&&previous.artifactType===artifactType?previous:{text:field.value,id:id(),artifactType};
   if(chosen){aiDialogDrafts.delete(p);clearAttachment();}else aiDialogDrafts.set(p,draft);aiDialogBusy.add(p);sending=true;pending={id:draft.id,text};field.value='';live.textContent=uiText('ИИ отвечает…');updateComposer();paintHistory();scrollBottom();
   let refreshAfter=false;
@@ -1498,7 +1501,7 @@ function invitationEntry(beforeLogin=false){const field=node('input');field.plac
 $('connect').onclick=()=>invitationEntry();$('home-search-input').oninput=filterHomeContacts;$('home-search').onsubmit=e=>{e.preventDefault();filterHomeContacts();};$('clear-search').onclick=clearHomeSearch;$('chat-search-toggle').onclick=toggleChatSearch;$('e2ee-toggle').onclick=()=>void showE2EE();$('chat-search-input').oninput=()=>scheduleChatSearch();$('chat-search-bar').onsubmit=e=>{e.preventDefault();scheduleChatSearch(true);};$('chat-search-close').onclick=()=>{clearChatSearch();void markRead();};$('notification-button').onclick=showNotifications;
 function repoName(raw){const v=raw.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');return /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(v)?v:null;}
 function newerVersion(latest,current){const a=latest.split('.').map(Number),b=current.split('.').map(Number);for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]>b[i];}return false;}
-const CLIENT_VERSION='1.9.42';
+const CLIENT_VERSION='1.9.44';
 // The worker can deploy JS and CSS on different edges momentarily; never rely on an old cached stylesheet.
 let matchingStyleLoad=null;
 function hasMatchingStyles(){try{return getComputedStyle(document.documentElement).getPropertyValue('--svyaz-ui-version').trim()==='svyaz-'+CLIENT_VERSION.replace(/\./g,'-');}catch{return false;}}

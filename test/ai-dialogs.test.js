@@ -235,3 +235,15 @@ test('legacy unkeyed attachment receipt upgrades on matching retry, never repeat
  assert.equal((await analyze(n,'gpt',150,'changed',{attachment})).status,409);
  assert.equal(requests.length,0);assert.equal((await ok(await history(n,'gpt'))).config.used,0);
 });
+
+
+test('Office input capability needs all gates; raw OOXML input rejected before quota',async t=>{
+ const n=makeNode(t),requests=fakeProvider(t);await configure(n,'gpt');n.env.SVYAZ_AI_OFFICE_INPUT='1';
+ assert.equal((await ok(await history(n,'gpt'))).attachmentAnalysis,undefined);
+ delete n.env.SVYAZ_AI_OFFICE_INPUT;n.env.SVYAZ_AI_ATTACHMENT_ANALYSIS='1';
+ assert.equal((await ok(await history(n,'gpt'))).attachmentAnalysis.officeInput,undefined);
+ n.env.SVYAZ_AI_OFFICE_INPUT='1';const cap=(await ok(await history(n,'gpt'))).attachmentAnalysis;
+ assert.equal(cap.officeInput.version,1);assert.equal(cap.officeInput.maxBytes,1048576);assert.equal(cap.officeInput.formats.length,2);
+ for(const mime of cap.officeInput.formats)assert.equal((await analyze(n,'gpt',145,'x',{attachment:{mime,base64:'UEsDBA=='}})).status,400);
+ assert.equal(requests.length,0);assert.equal((await ok(await history(n,'gpt'))).config.used,0);
+});

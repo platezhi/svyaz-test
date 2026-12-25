@@ -641,7 +641,7 @@ async function aiDialogOwner(r,env,url){
   const beforeId=url.searchParams.get('beforeId'),beforeAt=url.searchParams.get('before'),created=Number(beforeAt);
   if((beforeId!==null||beforeAt!==null)&&(!validId(beforeId)||!Number.isSafeInteger(created)||created<=0))return err('Неверный курсор');
   const history=await aiDialogHistory(db,p,beforeId?{id:beforeId,created}:null);
-  return json({...history,...(aiOfficeEnabled(env)?{officeArtifacts:1}:{}),...(aiAnalysisEnabled(env)?{attachmentAnalysis:{version:1,model:history.config.model,formats:aiAnalysisFormats(p,history.config.model),imageMax:AI_ANALYSIS_IMAGE_MAX,textMax:AI_ANALYSIS_TEXT_MAX}}:{})});
+  return json({...history,...(aiOfficeEnabled(env)?{officeArtifacts:1}:{}),...(aiAnalysisEnabled(env)?{attachmentAnalysis:{version:1,model:history.config.model,formats:aiAnalysisFormats(p,history.config.model),imageMax:AI_ANALYSIS_IMAGE_MAX,textMax:AI_ANALYSIS_TEXT_MAX,...(env.SVYAZ_AI_OFFICE_INPUT==='1'?{officeInput:{version:1,maxBytes:1048576,formats:['application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']}}:{})}}:{})});
  }
  if(r.method==='POST'&&route==='/api/ai-dialogs/analyze'){
   if(!aiAnalysisEnabled(env))return err('Анализ вложений пока недоступен',404);
