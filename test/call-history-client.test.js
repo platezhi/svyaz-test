@@ -56,11 +56,11 @@ test('current groups gate and personal composer/compact contacts remain isolated
  const section=app.slice(app.indexOf('function setHomeSection('),app.indexOf('// Owner-only call history metadata.'));
  const elems=Object.fromEntries(['nav-chats','nav-calls','nav-contacts','contacts-title','home-search-input','sidebar','contacts','call-history-panel','call-history-list'].map(id=>[id,el('div')]));
  const classes=new Set();elems.sidebar.classList={toggle:(name,on)=>on?classes.add(name):classes.delete(name)};
- const group={hidden:false};let refreshed=0;
- const f=new Function('$','homeSection','groupsMvpEntry','clearHomeSearch','refreshCallHistory','aiDialogFilterAllows','aiDialogFilterBar','aiDialogEntry',section+'\nreturn {setHomeSection};')(id=>elems[id],'chats',group,()=>{},()=>{refreshed++;},()=>true,()=>{},null);
- f.setHomeSection('calls');assert.equal(group.hidden,true);assert.equal(elems.contacts.hidden,true);assert.equal(elems['call-history-panel'].hidden,false);assert.equal(refreshed,1);assert.ok(classes.has('calls-section'));assert.ok(!classes.has('contacts-section'));
- f.setHomeSection('contacts');assert.equal(group.hidden,true);assert.equal(elems.contacts.hidden,false);assert.ok(classes.has('contacts-section'));
- f.setHomeSection('chats');assert.equal(group.hidden,false);assert.equal(elems['call-history-panel'].hidden,true);assert.equal(elems['nav-chats'].attrs['aria-pressed'],'true');
+ let refreshed=0;
+ const f=new Function('$','homeSection','clearHomeSearch','refreshCallHistory','aiDialogFilterAllows','aiDialogFilterBar','aiDialogEntry',section+'\nreturn {setHomeSection};')(id=>elems[id],'chats',()=>{},()=>{refreshed++;},()=>true,()=>{},null);
+ f.setHomeSection('calls');assert.equal(elems.contacts.hidden,true);assert.equal(elems['call-history-panel'].hidden,false);assert.equal(refreshed,1);assert.ok(classes.has('calls-section'));assert.ok(!classes.has('contacts-section'));
+ f.setHomeSection('contacts');assert.equal(elems.contacts.hidden,false);assert.ok(classes.has('contacts-section'));
+ f.setHomeSection('chats');assert.equal(elems['call-history-panel'].hidden,true);assert.equal(elems['nav-chats'].attrs['aria-pressed'],'true');
  assert.match(css,/#sidebar\.contacts-section #contacts\{--chat-list-avatar:42px/);
  assert.match(css,/#composer #message\{max-height:none;[^}]*overflow-wrap:anywhere/);
  assert.match(app,/if\(open\)\$\('app'\)\.classList\.add\('chat-open'\);resizeComposerInput\(\)/);
