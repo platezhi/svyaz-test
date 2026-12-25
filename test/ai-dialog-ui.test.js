@@ -1,3 +1,4 @@
+import {translateUi,translateServerError,localeCode} from '../public/i18n.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -8,12 +9,12 @@ function element(tag,text='',className=''){
  return {tag,textContent:text||'',className,children:[],value:'',dataset:{},attrs:{},hidden:false,scrollTop:0,scrollHeight:100,classList:{add(){}},append(...items){for(const item of items){this.children=this.children.filter(x=>x!==item);this.children.push(item);}},replaceChildren(...items){this.children=items;},remove(){this.removed=true;},before(e){this.beforeEntry=e;},setAttribute(k,v){this.attrs[k]=v;}};
 }
 const find=(e,p)=>p(e)?e:e.children.map(x=>find(x,p)).find(Boolean);
-function fixture(enabled=true){
+function fixture(enabled=true,language="ru"){
  const names=['gpt','grok','claude','gemini','deepseek'],agentInfo=Object.fromEntries(names.map(p=>[p,{name:p==='gpt'?'GPT':p[0].toUpperCase()+p.slice(1)}]));
  const es={contacts:element('nav'),app:element('main'),modal:element('dialog'),'modal-body':element('section'),'modal-title':element('h2'),'home-search-input':element('input')};
  let allow=false,requests=[],turns=[],counter=0;
  const key='a'.repeat(32),config={configured:true,limit:10,used:0},contacts=[{id:'person',name:'Вова',peer:'https://peer',last_message_at:1,unread:2}];
- const ctx=vm.createContext({key,agentInfo,contacts,active:null,homeSection:'chats',contactRenderSig:'',chatCache:new Map(),storageByChat:{},callUsageByContact:{},groupsMvpEntry:{hidden:false},chatWeight:()=>0,contactCallBytes:()=>0,uniqueContactCards:()=>contacts,callBytes:()=>'',paintAvatar(){},contactMatches:(c,q)=>c.name.includes(q),node:element,btn:(text,fn,cl)=>({...element('button',text,cl),onclick:fn}),aiAvatar:()=>element('span'),$:id=>es[id],id:()=>String(++counter),confirm:()=>{throw Error('Unexpected extra confirmation');},composerHasObject:s=>s.includes('\uFFFC'),composerObjectHint:'Стикер',toast(){},showAgentConfig(){},showContactProfile(){},setHomeSection(){},renderCallHistory(){},select(){},
+ const ctx=vm.createContext({uiText:x=>translateUi(language,x),uiServerError:x=>translateServerError(language,x),uiLocale:()=>localeCode(language),key,agentInfo,contacts,active:null,homeSection:'chats',contactRenderSig:'',chatCache:new Map(),storageByChat:{},callUsageByContact:{},groupsMvpEntry:{hidden:false},chatWeight:()=>0,contactCallBytes:()=>0,uniqueContactCards:()=>contacts,callBytes:()=>'',paintAvatar(){},contactMatches:(c,q)=>c.name.includes(q),node:element,btn:(text,fn,cl)=>({...element('button',text,cl),onclick:fn}),aiAvatar:()=>element('span'),$:id=>es[id],id:()=>String(++counter),confirm:()=>{throw Error('Unexpected extra confirmation');},composerHasObject:s=>s.includes('\uFFFC'),composerObjectHint:'Стикер',toast(){},showAgentConfig(){},showContactProfile(){},setHomeSection(){},renderCallHistory(){},select(){},
   modal(title,...children){es.modal.open=true;es['modal-title'].textContent=title;es['modal-body'].replaceChildren(...children);},
   api:async(path,body)=>{
    requests.push({path,body});if(!enabled){const e=Error('disabled');e.status=404;throw e;}
@@ -42,4 +43,8 @@ test('source filter, search and unread contact preserved; AI chooser explicit se
 });
 test('flag off preserves normal contacts and no AI controls',async()=>{
  const f=fixture(false);await f.ui.refresh();f.ui.render();assert.equal(f.es.contacts.beforeEntry,undefined);assert.ok(find(f.es.contacts,e=>e.textContent==='Вова'));assert.equal(find(f.es.contacts,e=>e.textContent==='Новый диалог ИИ'),undefined);
+});
+
+test('owner AI source labels, disclosure and input localize but written messages remain exact',async()=>{
+ const f=fixture(true,'en');await f.ui.refresh();assert.deepEqual(f.es.contacts.beforeEntry.children.map(x=>x.textContent),['All','Personal','AI']);await f.ui.select('gpt');assert.equal(f.es['modal-title'].textContent,'Chat · GPT');assert.ok(find(f.es['modal-body'],e=>e.textContent.includes('This chat is yours only')));const field=find(f.es['modal-body'],e=>e.tag==='textarea');field.value='Чаты';field.oninput();await f.click(f.es['modal-body'],'Send');assert.equal(f.requests.find(r=>r.body).body.prompt,'Чаты');assert.ok(find(f.es['modal-body'],e=>e.textContent==='тест-ответ'));
 });
