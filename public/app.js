@@ -1,4 +1,4 @@
-import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.34-i18n1';
+import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.36-i18n1';
 let uiLanguage=initialLanguage(localStorage);
 const uiText=source=>translateUi(uiLanguage,source);
 const uiLocale=()=>localeCode(uiLanguage);
@@ -313,6 +313,17 @@ function modalBack(){
  const dialog=$('modal');if(!dialog.open)return;if([uiText('Отправить вложение'),uiText('Фото')].includes($('modal-title').textContent)){closeModal();return;}
  const previous=modalHistory.pop();if(!previous){closeModal();return;}
  cleanupMediaModal();renderModalScreen(previous.title,previous.children,previous.scroll);
+ // AI screens capture a view ID. A suspended DOM cannot be reactivated after
+ // visiting another AI screen; reload only owner-local history/config to rebuild
+ // fresh callbacks and the header. The provider draft stays in its session map.
+ const previousAiChat=previous.children.find(child=>child.dataset?.aiChatProvider)?.dataset.aiChatProvider;
+ const previousAiProfile=previous.children.find(child=>child.dataset?.aiProfileProvider)?.dataset.aiProfileProvider;
+ if(previousAiChat||previousAiProfile){
+  if(!aiDialogEntry){closeModal();return;}
+  if(previousAiChat)void showAiDialog(previousAiChat).catch(e=>toast(e.message));
+  else void openAiContactProfile(previousAiProfile).catch(e=>toast(e.message));
+  return;
+ }
  // Refresh lists whose values may have changed while a sub-screen was open.
  if(previous.title===uiText('Настройки'))showSettings();
  else if(previous.title===uiText('Мои ИИ'))void showAgentList().catch(e=>toast(e.message));
@@ -1071,12 +1082,12 @@ async function openAiContactProfile(provider){
  if(!aiDialogEntry||!Object.hasOwn(agentInfo,provider))return;
  const info=agentInfo[provider],title=uiText('Профиль ИИ'),epoch=aiDialogEpoch,session=key,view=++aiDialogView;
  const current=()=>aiDialogCurrent(epoch,session)&&view===aiDialogView&&$('modal').open&&$('modal-title').textContent===title;
- modal(title,node('p',uiText('Загружаем настройки…')));
+ const loading=node('p',uiText('Загружаем настройки…'));loading.dataset.aiProfileProvider=provider;modal(title,loading);
  // Reuse the owner-only configuration endpoint: it returns configured/model/used/limit,
  // not the actual saved credential. Neither opening profile nor Chat sends an AI request.
  const data=await api(provider==='gpt'?'gpt-config':'agent-config?provider='+encodeURIComponent(provider));
  if(!current())return;
- const hero=node('div',undefined,'contact-profile-hero'),avatar=aiAvatar(provider);
+ const hero=node('div',undefined,'contact-profile-hero'),avatar=aiAvatar(provider);hero.dataset.aiProfileProvider=provider;
  avatar.classList.add('contact-profile-avatar');avatar.classList.add('ai-contact-profile-avatar');hero.append(avatar,node('h2',info.name),node('small',uiText('Личный диалог ИИ')));
  const chat=btn(uiText('Чат'),()=>{if(current())return showAiDialog(provider);},'primary ai-profile-chat');
  const settings=node('div',undefined,'contact-profile-info');
@@ -1144,7 +1155,7 @@ async function showAiDialog(p,before=null){
  const send=node('button','↑','ai-chat-send');send.type='button';send.onclick=()=>sendQuestion();send.setAttribute('aria-label',uiText('Отправить'));send.title=uiText('Отправить');send.disabled=true;field.disabled=true;
  const setup=btn(uiText('Настроить API-ключ'),()=>showAgentConfig(p),'ai-chat-setup');setup.hidden=true;
  compose.append(plus,field,send);footer.append(formatMenu,compose,setup);
- screen.append(notice,toolbar,history,footer);modal(title,screen);
+ screen.dataset.aiChatProvider=p;screen.append(notice,toolbar,history,footer);modal(title,screen);
  // The standard back button stays in the shared modal header; only this view adds
  // a small provider avatar. Static textContent remains the exact provider name.
  const heading=$('modal-title');if(heading?.append){
@@ -1375,7 +1386,7 @@ function invitationEntry(beforeLogin=false){const field=node('input');field.plac
 $('connect').onclick=()=>invitationEntry();$('home-search-input').oninput=filterHomeContacts;$('home-search').onsubmit=e=>{e.preventDefault();filterHomeContacts();};$('clear-search').onclick=clearHomeSearch;$('chat-search-toggle').onclick=toggleChatSearch;$('e2ee-toggle').onclick=()=>void showE2EE();$('chat-search-input').oninput=()=>scheduleChatSearch();$('chat-search-bar').onsubmit=e=>{e.preventDefault();scheduleChatSearch(true);};$('chat-search-close').onclick=()=>{clearChatSearch();void markRead();};$('notification-button').onclick=showNotifications;
 function repoName(raw){const v=raw.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');return /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(v)?v:null;}
 function newerVersion(latest,current){const a=latest.split('.').map(Number),b=current.split('.').map(Number);for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]>b[i];}return false;}
-const CLIENT_VERSION='1.9.34';
+const CLIENT_VERSION='1.9.36';
 // The worker can deploy JS and CSS on different edges momentarily; never rely on an old cached stylesheet.
 let matchingStyleLoad=null;
 function hasMatchingStyles(){try{return getComputedStyle(document.documentElement).getPropertyValue('--svyaz-ui-version').trim()==='svyaz-'+CLIENT_VERSION.replace(/\./g,'-');}catch{return false;}}

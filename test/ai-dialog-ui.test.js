@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import * as office from '../public/office-artifacts.js';
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const source=app.slice(app.indexOf('// Separate owner-only AI chats'),app.indexOf('function select(c,open=true)'));
+const modalBackSource=app.slice(app.indexOf('function modalBack(){'),app.indexOf('function sheetCard('));
 function element(tag,text='',className=''){
  return {tag,textContent:text||'',className,children:[],value:'',dataset:{},attrs:{},hidden:false,disabled:false,style:{},events:{},scrollTop:0,scrollHeight:100,clientHeight:60,addEventListener(t,fn){this.events[t]=fn;},focus(){this.focused=true;},querySelector(cl){return find(this,x=>'.'+x.className===cl);},classList:{add(){},toggle(){}},append(...items){for(const item of items){this.children=this.children.filter(x=>x!==item);this.children.push(item);}},replaceChildren(...items){this.children=items;},remove(){this.removed=true;},before(e){this.beforeEntry=e;},setAttribute(k,v){this.attrs[k]=v;}};
 }
@@ -15,10 +16,11 @@ function fixture(enabled=true,language="ru",officeEnabled=false,configured=true,
  const names=['gpt','grok','claude','gemini','deepseek'],agentInfo=Object.fromEntries(names.map(p=>[p,{name:p==='gpt'?'GPT':p[0].toUpperCase()+p.slice(1)}]));
  const es={contacts:element('nav'),app:element('main'),modal:element('dialog'),'modal-body':element('section'),'modal-title':element('h2'),'home-search-input':element('input'),'home-chat-tabs':element('div'),'home-chat-filters':element('div'),'contacts-title':element('span'),'sidebar':element('aside')};
  let allow=false,requests=[],turns=options.initialTurns||[],counter=0,downloads=[],toasts=[],gateStatus=enabled?200:404,releaseSend,startSend;const startedSend=new Promise(r=>startSend=r);
+ const modalHistory=[];
  let titleText="";Object.defineProperty(es["modal-title"],"textContent",{get(){return titleText+this.children.map(x=>x.textContent).join("");},set(v){titleText=v;this.children=[];}});const clearTitle=es["modal-title"].replaceChildren;es["modal-title"].replaceChildren=function(...children){titleText="";clearTitle.apply(this,children);};
  const key='a'.repeat(32),config={configured:true,model:'gpt-6-luna',limit:10,used:3},contacts=[{id:'person',name:'Вова',peer:'https://peer',last_message_at:1,unread:2}];
- const ctx=vm.createContext({setTimeout,clearTimeout,loadOffice:async()=>office,Blob,mediaDownload:(file,name)=>downloads.push({file,name}),uiText:x=>translateUi(language,x),uiServerError:x=>translateServerError(language,x),uiLocale:()=>localeCode(language),key,me:'Owner',agentInfo,contacts,active:null,homeSection:'chats',contactRenderSig:'',chatCache:new Map(),storageByChat:{},callUsageByContact:{},groupsMvpEntry:false,chatWeight:()=>0,contactCallBytes:()=>0,uniqueContactCards:()=>contacts,callBytes:()=>'',paintAvatar(){},contactMatches:(c,q)=>c.name.includes(q),node:element,btn:(text,fn,cl)=>({...element('button',text,cl),onclick:fn}),aiAvatar:p=>element('span',p==='gpt'?'GPT':'GR','ai-avatar'),$:id=>es[id],id:()=>String(++counter),confirm:()=>{throw Error('Unexpected extra confirmation');},composerHasObject:s=>s.includes('\uFFFC'),composerObjectHint:'Стикер',toast(x){toasts.push(x);},showAgentConfig(p){es.modal.open=true;es['modal-title'].textContent='Settings '+p;},showAgentList(){es.modal.open=true;es['modal-title'].textContent='Мои ИИ';},showContactProfile(){},setHomeSection(){},renderCallHistory(){},select(){},closeModal(){es.modal.open=false;es['modal-body'].replaceChildren();},
-  modal(title,...children){es.modal.open=true;es['modal-title'].textContent=title;es['modal-body'].replaceChildren(...children);},
+ const ctx=vm.createContext({setTimeout,clearTimeout,modalHistory,cleanupMediaModal(){},renderModalScreen(title,children){es.modal.open=true;es["modal-title"].textContent=title;es["modal-body"].replaceChildren(...children);},loadOffice:async()=>office,Blob,mediaDownload:(file,name)=>downloads.push({file,name}),uiText:x=>translateUi(language,x),uiServerError:x=>translateServerError(language,x),uiLocale:()=>localeCode(language),key,me:'Owner',agentInfo,contacts,active:null,homeSection:'chats',contactRenderSig:'',chatCache:new Map(),storageByChat:{},callUsageByContact:{},groupsMvpEntry:false,chatWeight:()=>0,contactCallBytes:()=>0,uniqueContactCards:()=>contacts,callBytes:()=>'',paintAvatar(){},contactMatches:(c,q)=>c.name.includes(q),node:element,btn:(text,fn,cl)=>({...element('button',text,cl),onclick:fn}),aiAvatar:p=>element('span',p==='gpt'?'GPT':'GR','ai-avatar'),$:id=>es[id],id:()=>String(++counter),confirm:()=>{throw Error('Unexpected extra confirmation');},composerHasObject:s=>s.includes('\uFFFC'),composerObjectHint:'Стикер',toast(x){toasts.push(x);},showAgentConfig(p){es.modal.open=true;es['modal-title'].textContent='Settings '+p;},showAgentList(){es.modal.open=true;es['modal-title'].textContent='Мои ИИ';},showContactProfile(){},setHomeSection(){},renderCallHistory(){},select(){},closeModal(){es.modal.open=false;modalHistory.length=0;es['modal-body'].replaceChildren();},
+  modal(title,...children){const previous=es['modal-title'].textContent;if(options.modalHistory&&es.modal.open&&previous&&title!==previous){const earlier=modalHistory.map(e=>e.title).lastIndexOf(title);if(earlier>=0)modalHistory.splice(earlier);else modalHistory.push({title:previous,children:[...es['modal-body'].children],scroll:0});}es.modal.open=true;es['modal-title'].textContent=title;es['modal-body'].replaceChildren(...children);},
   api:async(path,body)=>{
    requests.push({path,body});if(gateStatus!==200){const e=Error('disabled');e.status=gateStatus;throw e;}
    if(path==='ai-dialogs/list')return {version:1,sources:[{id:'personal',name:'Личные'},{id:'ai',name:'ИИ'},{id:'telegram',name:'Telegram'}],dialogs:names.map(p=>({source:'ai',provider:p,configured:configured&&p==='gpt',updated:turns.length&&p==='gpt'?2:0}))};
@@ -33,7 +35,7 @@ function fixture(enabled=true,language="ru",officeEnabled=false,configured=true,
    }
    throw Error(path);
   }});
- vm.runInContext(source.replace("const loadAiOfficeModule=()=>import('./office-artifacts.js');","const loadAiOfficeModule=()=>loadOffice();")+'\nglobalThis.testUI={refresh:aiDialogRefresh,render:renderContacts,reset:aiDialogReset,filterBar:aiDialogFilterBar,select:showAiDialog,profile:openAiContactProfile,section:s=>{homeSection=s;aiDialogFilterBar();renderContacts();}};',ctx);
+ vm.runInContext(source.replace("const loadAiOfficeModule=()=>import('./office-artifacts.js');","const loadAiOfficeModule=()=>loadOffice();")+'\n'+modalBackSource+'\nglobalThis.testUI={back:modalBack,refresh:aiDialogRefresh,render:renderContacts,reset:aiDialogReset,filterBar:aiDialogFilterBar,select:showAiDialog,profile:openAiContactProfile,section:s=>{homeSection=s;aiDialogFilterBar();renderContacts();}};',ctx);
  return {es,ctx,ui:ctx.testUI,requests,downloads,toasts,disable:status=>{gateStatus=status;},startedSend,releaseSend:()=>releaseSend?.(),allow:()=>{allow=true;},click:async(e,label)=>{const x=find(e,y=>y.tag==='button'&&(y.textContent===label||y.attrs['aria-label']===label));assert.ok(x,label);return x.onclick();}};
 }
 test('source filter, search and unread contact preserved; AI chooser explicit send, no additional popup, placeholder guard and isolated payload',async()=>{
@@ -155,4 +157,34 @@ test('profile header with actual text-only brand fallback preserves exact title 
 
 test('fresh gate removal closes new-format private profile/chat, clears draft, restores personal contacts and never sends',async()=>{
  const f=fixture();await f.ui.refresh();await f.ui.select('gpt');const field=find(f.es['modal-body'],e=>e.tag==='textarea');field.value='private draft';field.oninput();f.disable(405);await f.ui.refresh();assert.equal(f.es.modal.open,false);assert.equal(f.es['modal-body'].children.length,0);assert.deepEqual(f.es['home-chat-tabs'].children.map(x=>x.textContent),['Чаты']);assert.ok(find(f.es.contacts,x=>x.textContent==='Вова'));assert.equal(f.requests.filter(x=>x.body).length,0);
+});
+
+test('Back from an AI header profile rebuilds the chat with live controls, header avatar and unsent draft',async()=>{
+ const f=fixture(true,'en',true,true,{modalHistory:true});await f.ui.refresh();await f.ui.select('gpt');
+ const field=find(f.es['modal-body'],e=>e.tag==='textarea');field.value='unsent fixture';field.oninput();
+ await f.click(f.es['modal-title'],'AI profile · GPT');
+ assert.equal(f.es['modal-title'].textContent,'AI profile');
+ await f.ui.back();await new Promise(r=>setImmediate(r));
+ assert.equal(f.es['modal-title'].textContent,'GPT');
+ const restored=find(f.es['modal-body'],e=>e.tag==='textarea');assert.equal(restored.value,'unsent fixture');
+ assert.notEqual(restored,field);assert.ok(find(f.es['modal-title'],e=>e.attrs['aria-label']==='AI profile · GPT'));
+ assert.equal(f.requests.filter(x=>x.body).length,0);
+ restored.value='explicit message';restored.oninput();await f.click(f.es['modal-body'],'Send');
+ assert.equal(f.requests.filter(x=>x.body).length,1);
+ assert.equal(f.requests.find(x=>x.body).body.prompt,'explicit message');
+});
+
+test('Back from Chat to the AI profile refreshes owner configuration and leaves the chat button live',async()=>{
+ const f=fixture(true,'en',false,true,{modalHistory:true});await f.ui.refresh();await f.ui.profile('gpt');
+ await f.click(f.es['modal-body'],'Chat');assert.equal(f.es['modal-title'].textContent,'GPT');
+ await f.ui.back();await new Promise(r=>setImmediate(r));assert.equal(f.es['modal-title'].textContent,'AI profile');
+ await f.click(f.es['modal-body'],'Chat');assert.equal(f.es['modal-title'].textContent,'GPT');
+ assert.equal(f.requests.filter(x=>x.body).length,0);
+});
+
+
+test('Back cannot reactivate a suspended private AI screen after its gate/session resets',async()=>{
+ const f=fixture(true,'en',false,true,{modalHistory:true});await f.ui.refresh();await f.ui.profile('gpt');await f.click(f.es['modal-body'],'Chat');
+ f.ui.reset();const requests=f.requests.length;await f.ui.back();
+ assert.equal(f.es.modal.open,false);assert.equal(f.requests.length,requests);
 });
