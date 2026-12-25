@@ -1,4 +1,4 @@
-import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.30-i18n1';
+import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.32-i18n1';
 let uiLanguage=initialLanguage(localStorage);
 const uiText=source=>translateUi(uiLanguage,source);
 const uiLocale=()=>localeCode(uiLanguage);
@@ -13,7 +13,7 @@ function settleProfileLanguage(existing){
  uiLanguage=next;localizeShell(next);
  loginAboutButton.textContent=uiText('Как это работает');
  loginInviteButton.textContent=uiText('У меня есть приглашение');
- paintRecordMode();
+ paintRecordMode();refreshInlineGptLabels();
 }
 const $=id=>document.getElementById(id);let receiverAvailable=false,receiverMutationBusy=0;let key='',me='',contacts=[],active=null,messages=[],more=false,lastSignature='',busy=false,toastTimer,refreshing=false;
 
@@ -1206,7 +1206,7 @@ function invitationEntry(beforeLogin=false){const field=node('input');field.plac
 $('connect').onclick=()=>invitationEntry();$('home-search-input').oninput=filterHomeContacts;$('home-search').onsubmit=e=>{e.preventDefault();filterHomeContacts();};$('clear-search').onclick=clearHomeSearch;$('chat-search-toggle').onclick=toggleChatSearch;$('e2ee-toggle').onclick=()=>void showE2EE();$('chat-search-input').oninput=()=>scheduleChatSearch();$('chat-search-bar').onsubmit=e=>{e.preventDefault();scheduleChatSearch(true);};$('chat-search-close').onclick=()=>{clearChatSearch();void markRead();};$('notification-button').onclick=showNotifications;
 function repoName(raw){const v=raw.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');return /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(v)?v:null;}
 function newerVersion(latest,current){const a=latest.split('.').map(Number),b=current.split('.').map(Number);for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]>b[i];}return false;}
-const CLIENT_VERSION='1.9.30';
+const CLIENT_VERSION='1.9.32';
 // The worker can deploy JS and CSS on different edges momentarily; never rely on an old cached stylesheet.
 let matchingStyleLoad=null;
 function hasMatchingStyles(){try{return getComputedStyle(document.documentElement).getPropertyValue('--svyaz-ui-version').trim()==='svyaz-'+CLIENT_VERSION.replace(/\./g,'-');}catch{return false;}}
@@ -2286,7 +2286,8 @@ async function sendInlineGpt(text,contact){
   if(answer&&active===contact&&current()){const retry=btn(uiText('Повторить отправку готового ответа'),async()=>{if(key!==session||active!==contact||currentChatTag(contact)!==originalTag||busy)return;busy=true;try{if(!wireAnswer)wireAnswer=await prepareE2eeText(contact,answerId,agentLabel(provider,me,hideGptSecrets(answer.trim())));if(key!==session||active!==contact||currentChatTag(contact)!==originalTag)return;await api('send',{contact,id:answerId,text:wireAnswer});setInlineGptStatus(contact,session,'');await refresh();scrollLatest();}catch(e){toast(e.message);}finally{busy=false;}},'secondary');gptInlineStatus.append(retry);}
  }finally{clearTimeout(gptTimer);if(gptInlineRun===run)gptInlineRun=null;busy=false;renderInlineGptTools(false);}
 }
-const gptPhotoButtons=[btn(uiText('Последнее фото PNG/JPEG'),()=>chooseInlineGptLatest()),btn(uiText('Выбрать фото'),chooseInlineGptPhotos),btn(uiText('Без фото'),()=>{const d=currentInlineGptDraft();if(d){revokeInlineGptPhotos(d);d.error='';d.manual=true;d.autoTried=true;renderInlineGptTools(false);}})];gptInlineButtons.append(...gptPhotoButtons,btn(uiText('Лично с историей'),()=>{const text=$('message').value.trim();if(composerHasObject(text)){toast(uiText(composerObjectHint));return;}void showGptRequest(text,active);}));
+const gptPhotoButtons=[btn(uiText('Последнее фото PNG/JPEG'),()=>chooseInlineGptLatest()),btn(uiText('Выбрать фото'),chooseInlineGptPhotos),btn(uiText('Без фото'),()=>{const d=currentInlineGptDraft();if(d){revokeInlineGptPhotos(d);d.error='';d.manual=true;d.autoTried=true;renderInlineGptTools(false);}})];const gptPrivateButton=btn(uiText('Лично с историей'),()=>{const text=$('message').value.trim();if(composerHasObject(text)){toast(uiText(composerObjectHint));return;}void showGptRequest(text,active);});gptInlineButtons.append(...gptPhotoButtons,gptPrivateButton);
+function refreshInlineGptLabels(){const labels=['Последнее фото PNG/JPEG','Выбрать фото','Без фото'];gptPhotoButtons.forEach((button,i)=>button.textContent=uiText(labels[i]));gptPrivateButton.textContent=uiText('Лично с историей');}
 $('message').addEventListener('input',()=>renderInlineGptTools());
 window.addEventListener('pagehide',()=>{clearInlineGptDraft();gptInlineRun?.controller.abort();});
 $('composer').onsubmit=async e=>{e.preventDefault();const text=$('message').value.trim(),c=active;if(!text||busy||!c||inlineRecord||recordUpload?.contact===c)return;if(composerHasObject(text)){toast(uiText(composerObjectHint));return;}if(gptMention.test(text)){try{await sendInlineGpt(text,c);}catch(e){toast(e.message);}return;}busy=true;const messageId=id();setComposerText('');try{const wireText=await prepareE2eeText(c,messageId,text);const d=await api('send',{contact:c,id:messageId,text:wireText});if(!d.delivered)toast(uiText('Сохранено, отправим повторно'));await refresh();if(active===c)scrollLatest();}catch(e){setComposerText(text);toast(e.message);}finally{busy=false;$('message').focus();}};

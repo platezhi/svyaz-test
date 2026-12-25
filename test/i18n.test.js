@@ -66,3 +66,14 @@ test('local AI/photo errors translate with an allowlisted name, not arbitrary te
  assert.equal(translateServerError('en','Фото повреждено или несовместимо. Выбери PNG или JPEG.'),'Photo is damaged or incompatible. Choose PNG or JPEG.');
  assert.equal(translateServerError('en','Настройки неизвестный секрет изменились'),'Настройки неизвестный секрет изменились');
 });
+
+test('existing profile locale resolution refreshes top-level inline AI controls',()=>{
+ const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ const start=app.indexOf('function refreshInlineGptLabels'),end=app.indexOf("\n$('message').addEventListener('input'",start);
+ assert.ok(start>0&&end>start);const code=app.slice(start,end);let language='en';
+ const buttons=[{},{},{}],privateButton={};
+ const refresh=new Function('gptPhotoButtons','gptPrivateButton','uiText',code+'\nreturn refreshInlineGptLabels;')(buttons,privateButton,s=>translateUi(language,s));
+ refresh();assert.deepEqual([...buttons,privateButton].map(x=>x.textContent),['Latest PNG/JPEG photo','Choose photo','No photos','Private with history']);
+ language='ru';refresh();assert.deepEqual([...buttons,privateButton].map(x=>x.textContent),['Последнее фото PNG/JPEG','Выбрать фото','Без фото','Лично с историей']);
+ assert.match(app.slice(app.indexOf('function settleProfileLanguage'),app.indexOf('const $=')),/refreshInlineGptLabels\(\)/);
+});

@@ -23,6 +23,7 @@ const server=createServer(async(req,res)=>{
   if(path==='/api/state')return send(200,{name:existing?profileName:'',contacts:existing?[contact]:[],avatar_present:false,profile_version:0,details:{phone:'',email:'',links:[]}});
   if(path==='/api/profile'&&req.method==='POST'){let body='';for await(const chunk of req)body+=chunk;profileName=JSON.parse(body).name;existing=true;return send(200,{name:profileName,version:0,avatar_present:false,details:{phone:'',email:'',links:[]}});}
   if(path==='/api/messages')return send(200,{messages,more:false});
+  if(path.startsWith('/api/ai-dialogs/')||path.startsWith('/api/receiver/'))return send(404,{error:'Не найдено'});
   if(path==='/api/call-history')return send(200,{calls});
   if(path.startsWith('/api/groups/')){
    if(!groupsEnabled)return send(404,{error:'Не найдено'});
@@ -57,13 +58,21 @@ async function run(){
  try{
   const {p,context}=await makePage(1100,780);await p.goto(origin);
   await waitLang(p,'en');assert.equal(await p.locator('#login-form label').textContent(),'Personal key');
+  assert.equal(await p.getByRole('button',{name:'How it works',exact:true}).count(),1);
   await login(p,'invalid-fixture');await waitText(p,'#login-error','Invalid personal key');
   await login(p,owner);await p.locator('#app').waitFor({state:'visible'});await waitLang(p,'ru');await waitText(p,'#contacts-title','Чаты');
   assert.equal(await p.locator('#groups-mvp-entry').count(),0);
+  assert.equal(await p.locator('.ai-chat-filters,.receiver-chat-filters').count(),0);
   await p.waitForFunction(()=>document.querySelector('#messages').innerText.split('\n').includes('Чаты'));
   assert.match(await p.locator('#messages').innerText(),/декабря/);
+  await p.locator('#message').fill('@GPT вопрос');
+  assert.deepEqual(await p.locator('.gpt-inline-buttons button').allTextContents(),['Последнее фото PNG/JPEG','Выбрать фото','Без фото','Лично с историей']);
+  await p.locator('#message').fill('');
   await openLang(p,'ru');assert.equal(await p.getByRole('button',{name:'Русский',exact:true}).getAttribute('aria-pressed'),'true');
   await p.getByRole('button',{name:'English',exact:true}).click();await waitLang(p,'en');await p.locator('#app').waitFor({state:'visible'});await waitText(p,'#contacts-title','Chats');
+  await p.locator('#message').fill('@GPT question');
+  assert.deepEqual(await p.locator('.gpt-inline-buttons button').allTextContents(),['Latest PNG/JPEG photo','Choose photo','No photos','Private with history']);
+  await p.locator('#message').fill('');
   assert.equal(await p.locator('#message').getAttribute('placeholder'),'Message…');
   assert.equal(await p.locator('#chat-call-video').getAttribute('aria-label'),'Video call');
   assert.equal(await p.locator('#home-search-input').getAttribute('placeholder'),'Search chats');
@@ -72,6 +81,7 @@ async function run(){
   await p.waitForFunction(()=>document.querySelector('#contacts').innerText.split('\n').includes('Настройки'));
   assert.equal(await p.evaluate(()=>localStorage.getItem('svyaz-interface-language')),'en');
   assert.equal(await p.locator('#groups-mvp-entry').count(),0);
+  assert.equal(await p.locator('.ai-chat-filters,.receiver-chat-filters').count(),0);
   await p.locator('#nav-calls').click();await waitText(p,'#contacts-title','Calls');
   assert.equal(await p.locator('#home-search-input').getAttribute('placeholder'),'Search calls');
   await p.waitForFunction(()=>document.querySelector('#call-history-list').innerText.includes('Missed')&&document.querySelector('#call-history-list').innerText.includes('Outgoing (1:05)'));
