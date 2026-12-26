@@ -30,6 +30,7 @@
   ],
   "vars": {
     "SVYAZ_GROUPS_MVP": "1",
-    "SVYAZ_AI_CHANNELS": "1"
+    "SVYAZ_AI_CHANNELS": "1",
+    "SVYAZ_GROUP_MEDIA": "1"
   }
 }
