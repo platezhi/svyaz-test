@@ -20,7 +20,7 @@ function makeNode(i){
  const local=new DatabaseSync(':memory:');local.exec(schema);
  const db={prepare(q){const stmt=local.prepare(q);return{bind(...args){args=args.map(x=>x instanceof ArrayBuffer?new Uint8Array(x):x);return{first:async()=>stmt.get(...args),all:async()=>({results:stmt.all(...args)}),run:async()=>stmt.run(...args)}}}},batch:async statements=>Promise.all(statements.map(s=>s.run()))};
  const key=String(i+1).repeat(32);
- return{origin:syntheticOrigin(i),key,local,env:{OWNER_KEY:key,DB:db,ASSETS:{fetch:async()=>Response.json({version:'1.9.200'})}}}
+ return{origin:syntheticOrigin(i),key,local,env:{OWNER_KEY:key,DB:db,ASSETS:{fetch:async()=>Response.json({version:'1.9.202'})}}}
 }
 const nodes=[0,1,2].map(makeNode),map=new Map(nodes.map(n=>[n.origin,n]));
 const [a,b,c]=nodes;

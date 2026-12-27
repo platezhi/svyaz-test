@@ -73,7 +73,7 @@ test('profile magnifier uses the existing exact shell search circle and handle',
  assert.deepEqual(g.children.map(x=>x.attrs),source.children.map(x=>({...x.attrs,'stroke-width':'1.5'})));
 });
 
-test('three new shared message action outlines are immutable, thin, and clone without external content',()=>{
+test('shared message action outlines are immutable, thin, and clone without external content',()=>{
  assert.ok(Object.isFrozen(UI_MESSAGE_ACTION_SPECS));
- for(const key of ['action.reply','action.forward','action.copy']){const glyph=createUiGlyph(key,19,document);assert.equal(glyph.attrs['stroke-width'],'1.5');assert.equal(glyph.attrs.fill,'none');assert.equal(glyph.attrs['aria-hidden'],'true');assert.ok(glyph.children.length);assert.ok(glyph.children.every(x=>['path','rect'].includes(x.tag)));assert.ok(Object.isFrozen(UI_MESSAGE_ACTION_SPECS[key].children));}
+ for(const key of ['action.reply','action.forward','action.copy','action.select']){const glyph=createUiGlyph(key,19,document);assert.equal(glyph.attrs['stroke-width'],'1.5');assert.equal(glyph.attrs.fill,'none');assert.equal(glyph.attrs['aria-hidden'],'true');assert.ok(glyph.children.length);assert.ok(glyph.children.every(x=>['path','rect','circle'].includes(x.tag)));assert.ok(Object.isFrozen(UI_MESSAGE_ACTION_SPECS[key].children));}
 });

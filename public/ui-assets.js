@@ -28,6 +28,7 @@ const outlinePath=d=>({tag:'path',attrs:{d},children:[]});
 export const UI_MESSAGE_ACTION_SPECS=freezeTree({
  'action.reply':messageOutline([outlinePath('m10 4-7 7 7 7M3 11h11a7 7 0 0 1 7 7v2')]),
  'action.forward':messageOutline([outlinePath('m14 4 7 7-7 7M21 11H10a7 7 0 0 0-7 7v2')]),
+ 'action.select':messageOutline([{tag:'circle',attrs:{cx:'12',cy:'12',r:'9'},children:[]},outlinePath('m8 12 3 3 5-6')]),
  'action.copy':messageOutline([{tag:'rect',attrs:{x:'8',y:'8',width:'12',height:'13',rx:'2'},children:[]},outlinePath('M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h2')])
 });
 const templates=new WeakMap();let instanceSerial=0;
