@@ -15,7 +15,7 @@ function fixture(){
  vm.runInContext(focusHelper+'\n'+helper+'\n'+pick('function setComposerText(')+'\n'+pick('function select(c,open=true)')+'\n'+pick("$('composer').onsubmit=")+'\n'+pick("installComposerSendFocus($('composer')"),ctx);
  $('app').classList={...classList,contains:()=>visible};
  const select=id=>ctx.select(contacts.find(c=>c.id===id)),write=x=>{$('message').value=x;ctx.ordinaryRemember();};
- return {ctx,contacts,calls,toasts,focus,select,write,sendButton,field:$('message'),read:()=>$('message').value,send:()=>$('composer').onsubmit({preventDefault:noop}),request:f=>request=f,prepare:f=>prepare=f,tag:()=>tag++,mobileBack:()=>{mobile=true;visible=false;},modal:()=>{$('modal').open=true;},hidden:()=>{ctx.document.hidden=true;}};
+ return {ctx,contacts,calls,toasts,focus,select,write,sendButton,field:$('message'),read:()=>$('message').value,send:()=>$('composer').onsubmit({preventDefault:noop}),sendForward:guard=>$('composer').onsubmit({preventDefault:noop,mediaCaption:true,forwardGuard:guard}),request:f=>request=f,prepare:f=>prepare=f,tag:()=>tag++,mobileBack:()=>{mobile=true;visible=false;},modal:()=>{$('modal').open=true;},hidden:()=>{ctx.document.hidden=true;}};
 }
 const tick=()=>new Promise(r=>setImmediate(r));
 test('actual select and composer isolate contact text; switching restores only its own draft',async()=>{
@@ -57,4 +57,25 @@ test('first focused touch keeps viewport stable; one native submit invokes ordin
  await f.send();assert.equal(f.calls.length,1);assert.equal(f.read(),'');
  f.write('retry this');f.ctx.document.activeElement=f.field;f.request(async()=>{throw Error('synthetic send failed');});
  const next={...down,defaultPrevented:false};f.sendButton.events.pointerdown(next);assert.equal(next.defaultPrevented,true);await f.send();assert.equal(f.calls.length,2);assert.equal(f.read(),'retry this');
+});
+
+
+test('confirmed forward uses ordinary composer, never media/AI, and rechecks recipient/source protection after async preparation',async()=>{
+ const f=fixture();f.select('A');f.write('forwarded text');f.prepare(async(c,id,text)=>text);
+ f.ctx.submitInlineMediaDraft=()=>{throw Error('unexpected media send');};
+ let checked=0;await f.sendForward({current:()=>true,protection:async()=>{checked++;return true;}});
+ assert.equal(checked,1);assert.deepEqual(f.calls,[{contact:'A',id:'1',text:'forwarded text'}]);
+ for(const change of ['identity','protected','encrypted-wire']){
+  const g=fixture();g.select('A');g.write('forward blocked');let release,valid=true,protectedNow=false;
+  g.prepare(()=>new Promise(r=>release=r));const sending=g.sendForward({current:()=>valid,protection:async()=>!protectedNow});
+  await tick();if(change==='identity')valid=false;if(change==='protected')protectedNow=true;
+  release(change==='encrypted-wire'?'SVYAZ_E2EE1:opaque':'forward blocked');await sending;
+  assert.equal(g.calls.length,0);assert.equal(g.read(),'');assert.match(g.toasts.at(-1),/Пересылка остановлена/);
+ }
+});
+test('forward ambiguous network failure preserves ordinary stable retry, no automatic second send',async()=>{
+ const f=fixture();f.select('A');f.write('forwarded retry');f.prepare(async(c,id,text)=>text);
+ f.request(async()=>{throw Error('network');});await f.sendForward({current:()=>true,protection:async()=>true});
+ assert.equal(f.read(),'forwarded retry');assert.equal(f.calls.length,1);assert.match(f.toasts.at(-1),/не подтверждена/);
+ f.request(null);await f.send();assert.deepEqual(f.calls[0],f.calls[1]);
 });

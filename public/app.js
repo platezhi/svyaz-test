@@ -1,5 +1,5 @@
 import {createUiGlyph,markUiAvatarInitial,preloadUiAvatarAtlas,UI_NAV_RECESS,UI_ASSET_FILES} from './ui-assets.js?v=10';
-import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.198-capabilities1';
+import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.200-forward1';
 void preloadUiAvatarAtlas(document.documentElement);
 /* composer-clay-preload */
 (function preloadComposerClay(){
@@ -2821,7 +2821,7 @@ function messageActionSafeQuote(text){
 function messageActionComposerFree(contact,allowDraft=false){
  if(busy||inlineRecord||recordUpload?.contact===contact||mediaUploadDrafts.has(contact)||recordDrafts.has(contact))return false;
  ordinaryRemember();const row=ordinaryDrafts.get(contact);
- return !row?.retry&&(allowDraft||!row?.text?.trim());
+ return !row?.retry&&(allowDraft||!row?.text);
 }
 function messageActionMediaQuote(m){return uiText(m.media?.mime?.startsWith('audio/')?'Голосовое сообщение':m.media?.mime?.startsWith('image/')?'Фото':m.media?.mime?.startsWith('video/')?'Видео':'Вложение');}
 function messageActionList(...buttons){const list=node('div',undefined,'message-actions-list');list.append(...buttons);return list;}
@@ -2836,29 +2836,55 @@ async function messageActionReply(x,menuCurrent=()=>true){
  if(next.length>4000){toast(uiText('Цитата и черновик превышают 4000 символов'));return;}
  closeDirectMessageActions();if(!messageActionCurrent(x))return;setComposerText(next);$('message').focus();
 }
-// Shared with group forwarding. All transfers are visible text drafts; no
-// provider call or send is triggered by opening/picking/confirming this sheet.
-function openMessageForwardText(text,sourceIdentityValid=()=>true){
+// Shared with group forwarding. Explicit preview confirmation dispatches only
+// ordinary text via the native composer. Never auto-forward attachments/AI/keys.
+function openMessageForwardText(text,sourceIdentityValid=()=>true,sourceContext=null){
  const session=key,epoch=syncSession;
- const current=()=>!!key&&key===session&&syncSession===epoch&&!syncTransition&&!document.hidden&&sourceIdentityValid();
+ const sessionCurrent=()=>!!key&&key===session&&syncSession===epoch&&!syncTransition&&!document.hidden;
+ const sourceContactCurrent=()=>!sourceContext||contacts.some(c=>c.id===sourceContext.contact&&c.peer===sourceContext.peer&&!c.archived&&!c.e2ee_secure&&(c.e2ee_local||null)===sourceContext.local&&(c.e2ee_remote||null)===sourceContext.remote);
+ const current=()=>sessionCurrent()&&sourceContactCurrent()&&sourceIdentityValid();
+ const protectionCurrent=async target=>!(sourceContext&&await e2eeRequiresProtection(sourceContext.contact))&&!(await e2eeRequiresProtection(target));
  if(!current()||!messageActionSafeQuote(text)){toast(uiText('Сообщение нельзя переслать автоматически.'));return false;}
  const forward=uiText('Пересланное сообщение')+':\n'+text.trim();
  if(forward.length>4000){toast(uiText('Сообщение слишком длинное для пересылки'));return false;}
- const candidates=contacts.filter(c=>c.peer&&!c.archived&&!c.e2ee_secure&&!c.e2ee_local&&!c.e2ee_remote);
- let picker=null;const pickCurrent=()=>current()&&$('modal').open&&$('modal-title').textContent===uiText('Выбрать получателя')&&picker?.isConnected!==false;
+ const eligible=c=>c.peer&&!c.archived&&!c.e2ee_secure&&!c.e2ee_local&&!c.e2ee_remote;
+ const picker=messageActionList(),search=node('input'),empty=node('p',uiText('Нет доступных контактов для пересылки'));
+ search.type='search';search.placeholder=uiText('Поиск получателя');search.setAttribute('aria-label',search.placeholder);search.maxLength=120;search.autocomplete='off';
+ const pickCurrent=()=>current()&&$('modal').open&&$('modal-title').textContent===uiText('Выбрать получателя')&&picker.isConnected!==false;
  const selectRecipient=c=>{
   if(!pickCurrent())return;
-  const target=()=>contacts.find(x=>x.id===c.id&&x.peer===c.peer&&!x.archived&&!x.e2ee_secure&&!x.e2ee_local&&!x.e2ee_remote);
+  const target=()=>contacts.find(x=>x.id===c.id&&x.peer===c.peer&&(x.name||'')===(c.name||'')&&eligible(x));
   if(!target())return;
   const preview=node('div',forward,'message-action-preview'),previewCurrent=()=>current()&&$('modal').open&&$('modal-title').textContent===uiText('Переслать сообщение')&&preview.isConnected!==false;
-  modal(uiText('Переслать сообщение'),node('p',uiText('Получатель: ')+(c.name||uiText('Контакт'))),preview,node('small',uiText('Откроется черновик. Сообщение уйдёт только после нажатия отправки.')),btn(uiText('Открыть черновик'),async()=>{
-   if(!previewCurrent()||!target())return;
-   if(!messageActionComposerFree(c.id,false)||await e2eeRequiresProtection(c.id)||!previewCurrent()||!target()||!messageActionComposerFree(c.id,false)){toast(uiText('У получателя есть черновик, незавершённая отправка или защищённый чат.'));return;}
-   closeModal();const fresh=target();if(key!==session||syncSession!==epoch||!fresh)return;
-   select(fresh,true);if(active!==fresh.id||$('message').value.trim())return;setComposerText(forward);$('message').focus();
-  },'primary'),btn(uiText('Назад'),modalBack));
+  let submitting=false,committed=false;
+  const send=btn(uiText('Отправить'),async()=>{
+   if(submitting||committed||!previewCurrent()||!target())return;submitting=true;
+   try{
+    if(!messageActionComposerFree(c.id,false)||!await protectionCurrent(c.id)||!previewCurrent()||!target()||!messageActionComposerFree(c.id,false)){toast(uiText('У получателя есть черновик, незавершённая отправка или защищённый чат.'));return;}
+    if(typeof $('composer').onsubmit!=='function'){toast(uiText('Не удалось начать пересылку.'));return;}
+    committed=true;closeModal();const fresh=target();if(!sessionCurrent()||!sourceContactCurrent()||!fresh)return;
+    select(fresh,true);
+    if(active!==fresh.id||!sessionCurrent()||!target()||$('message').value||!messageActionComposerFree(c.id,false)){toast(uiText('Не удалось начать пересылку.'));return;}
+    setComposerText(forward);
+    // The native submit captures exact draft/peer immediately. Its final guard
+    // runs after async encryption preparation, before the first network send.
+    await $('composer').onsubmit({preventDefault(){},mediaCaption:true,forwardGuard:{
+     current:()=>sessionCurrent()&&sourceContactCurrent()&&active===c.id&&!!target(),
+     protection:()=>protectionCurrent(c.id)
+    }});
+   }finally{submitting=false;}
+  },'primary');
+  modal(uiText('Переслать сообщение'),node('p',uiText('Получатель: ')+(c.name||uiText('Контакт'))),node('small',c.peer),preview,node('small',uiText('Сообщение уйдёт после нажатия «Отправить».')),send,btn(uiText('Назад'),modalBack));
  };
- picker=messageActionList(...candidates.map(c=>btn(c.name||uiText('Контакт'),()=>selectRecipient(c))),...(candidates.length?[]:[node('p',uiText('Нет доступных контактов для пересылки'))]));modal(uiText('Выбрать получателя'),node('small',uiText('Отправка только после проверки текста и получателя.')),picker,btn(uiText('Отмена'),modalBack));
+ const paint=()=>{
+  if(!pickCurrent())return;
+  const q=search.value.trim().toLocaleLowerCase(uiLocale());
+  const candidates=contacts.filter(c=>eligible(c)&&(!q||(c.name||uiText('Контакт')).toLocaleLowerCase(uiLocale()).includes(q)||c.peer.toLocaleLowerCase(uiLocale()).includes(q)));
+  picker.replaceChildren(...candidates.map(c=>{const choice={...c},b=btn(c.name||uiText('Контакт'),()=>selectRecipient(choice));b.append(node('small',c.peer,'message-forward-peer'));b.setAttribute('aria-label',(c.name||uiText('Контакт'))+' · '+c.peer);return b;}),...(candidates.length?[]:[empty]));
+ };
+ // Initial render must occur only after the actual modal is mounted.
+ search.oninput=paint;
+ modal(uiText('Выбрать получателя'),search,node('small',uiText('Отправка только после проверки текста и получателя.')),picker,btn(uiText('Отмена'),modalBack));paint();
  return true;
 }
 function messageActionLocalMutation(x,action){
@@ -2911,10 +2937,10 @@ function openDirectMessageActions(x,anchor){
  const populate=allow=>{
   const items=[];
   if(allow&&canReply)items.push(act('Ответить',()=>messageActionReply(x,menuCurrent)));
-  if(allow&&plain&&!c.archived&&messageActionSafeQuote(m.body))items.push(act('Переслать',async()=>{if(!menuCurrent()||await e2eeRequiresProtection(x.contact)||!menuCurrent())return;closeDirectMessageActions();openMessageForwardText(m.body,()=>!!messageActionCurrent(x));}));
+  if(allow&&plain&&!c.archived&&messageActionSafeQuote(m.body))items.push(act('Переслать',async()=>{if(!menuCurrent()||await e2eeRequiresProtection(x.contact)||!menuCurrent())return;closeDirectMessageActions();openMessageForwardText(m.body,()=>!!messageActionCurrent(x),x);}));
   if(copyButton)items.push(copyButton);
   if(allow&&plain&&!c.archived&&m.direction==='out'&&m.delivered&&Object.hasOwn(m,'local_edited_at'))items.push(act('Изменить у себя',()=>{if(menuCurrent()){closeDirectMessageActions();messageActionLocalMutation(x,'edit');}}));
-  if(remove)items.push(remove);list.replaceChildren(...items);return items;
+  if(remove)items.push(remove);const explain=(m.media||c.e2ee_secure||(!allow&&canUseDraft))?node('small',uiText('Пересылка доступна только для обычного текста без вложений и защищённых чатов.'),'message-forward-unavailable'):null;list.replaceChildren(...items,...(explain?[explain]:[]));return items;
  };
  // Real encryption is never bypassed. For a pending key exchange, first
  // resolve the local verified-pin state; don't offer a dead transfer action.
@@ -3086,7 +3112,7 @@ function invitationEntry(beforeLogin=false){const field=node('input');field.plac
 $('new-compose').onclick=openHomePlus;$('connect').onclick=()=>invitationEntry();$('home-search-input').oninput=filterHomeContacts;$('home-search').onsubmit=e=>{e.preventDefault();filterHomeContacts();};$('clear-search').onclick=clearHomeSearch;$('chat-search-toggle').onclick=toggleChatSearch;$('e2ee-toggle').onclick=()=>void showE2EE();$('chat-search-input').oninput=()=>scheduleChatSearch();$('chat-search-bar').onsubmit=e=>{e.preventDefault();scheduleChatSearch(true);};$('chat-search-close').onclick=()=>{clearChatSearch();void markRead();};$('notification-button').onclick=showNotifications;
 function repoName(raw){const v=raw.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');return /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(v)?v:null;}
 function newerVersion(latest,current){const a=latest.split('.').map(Number),b=current.split('.').map(Number);for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]>b[i];}return false;}
-const CLIENT_VERSION='1.9.198';
+const CLIENT_VERSION='1.9.200';
 // The worker can deploy JS and CSS on different edges momentarily; never rely on an old cached stylesheet.
 let matchingStyleLoad=null;
 function hasMatchingStyles(){try{return getComputedStyle(document.documentElement).getPropertyValue('--svyaz-ui-version').trim()==='svyaz-'+CLIENT_VERSION.replace(/\./g,'-');}catch{return false;}}
@@ -4711,7 +4737,7 @@ const gptPhotoButtons=[btn(uiText('Последнее фото PNG/JPEG'),()=>ch
 function refreshInlineGptLabels(){const labels=['Последнее фото PNG/JPEG','Выбрать фото','Без фото'];gptPhotoButtons.forEach((button,i)=>button.textContent=uiText(labels[i]));gptPrivateButton.textContent=uiText('Лично с историей');}
 $('message').addEventListener('input',()=>renderInlineGptTools());
 window.addEventListener('pagehide',()=>{clearInlineGptDraft();gptInlineRun?.controller.abort();});
-$('composer').onsubmit=async e=>{e.preventDefault();const text=$('message').value.trim(),c=active;if(!busy&&c&&!inlineRecord&&recordUpload?.contact!==c&&typeof submitInlineMediaDraft==='function'&&submitInlineMediaDraft())return;if(!text||busy||!c||inlineRecord||recordUpload?.contact===c)return;if(composerHasObject(text)){toast(uiText(composerObjectHint));return;}if(!ordinaryCurrent(ordinaryIdentity)||ordinaryIdentity.contact!==c)return;if(!e.mediaCaption&&gptMention.test(text)){try{await sendInlineGpt(text,c);}catch(e){toast(e.message);}return;}const operation=ordinaryBeginSend(c,text);if(!operation)return;try{if(!operation.wire)operation.wire=await prepareE2eeText(c,operation.id,text);if(!ordinaryCurrent(operation.identity)||currentChatTag(c)!==operation.tag)throw Error(uiText('Контакт или ключи изменились.'));operation.attempted=true;const d=await api('send',{contact:c,id:operation.id,text:operation.wire});operation.accepted=true;if(!ordinaryCurrent(operation.identity))return;if(!d.delivered)toast(uiText('Сохранено, отправим повторно'));await refresh();if(ordinaryCurrent(operation.identity)&&active===c)scrollLatest();}catch(e){if(ordinaryCurrent(operation.identity)&&!operation.accepted){const ambiguous=operation.hadAmbiguousRetry||operation.attempted&&(!e.status||e.status>=500||e.status===408);ordinaryRestoreFailed(operation,ambiguous);toast(ambiguous?uiText('Отправка не подтверждена. Проверь переписку перед повтором.'):e.message);}}finally{if(ordinarySending===operation){ordinarySending=null;busy=false;if(ordinaryCurrent(operation.identity)&&ordinarySame(ordinaryIdentity,operation.identity)&&active===c&&ordinaryFocusAllowed())$('message').focus();}}};
+$('composer').onsubmit=async e=>{e.preventDefault();const text=$('message').value.trim(),c=active,forwardGuard=e.forwardGuard;if(!forwardGuard&&!busy&&c&&!inlineRecord&&recordUpload?.contact!==c&&typeof submitInlineMediaDraft==='function'&&submitInlineMediaDraft())return;if(!text||busy||!c||inlineRecord||recordUpload?.contact===c)return;if(composerHasObject(text)){toast(uiText(composerObjectHint));return;}if(!ordinaryCurrent(ordinaryIdentity)||ordinaryIdentity.contact!==c)return;if(forwardGuard&&!forwardGuard.current()){toast(uiText('Не удалось начать пересылку.'));return;}if(!e.mediaCaption&&gptMention.test(text)){try{await sendInlineGpt(text,c);}catch(e){toast(e.message);}return;}const operation=ordinaryBeginSend(c,text);if(!operation)return;try{if(!operation.wire)operation.wire=await prepareE2eeText(c,operation.id,text);if(forwardGuard&&(!await forwardGuard.protection()||!forwardGuard.current()||operation.wire!==text))throw Error(uiText('Пересылка остановлена: контакт или защита изменились.'));if(!ordinaryCurrent(operation.identity)||currentChatTag(c)!==operation.tag)throw Error(uiText('Контакт или ключи изменились.'));operation.attempted=true;const d=await api('send',{contact:c,id:operation.id,text:operation.wire});operation.accepted=true;if(!ordinaryCurrent(operation.identity))return;if(!d.delivered)toast(uiText('Сохранено, отправим повторно'));await refresh();if(ordinaryCurrent(operation.identity)&&active===c)scrollLatest();}catch(e){if(ordinaryCurrent(operation.identity)&&!operation.accepted){const ambiguous=operation.hadAmbiguousRetry||operation.attempted&&(!e.status||e.status>=500||e.status===408);if(!forwardGuard||operation.attempted)ordinaryRestoreFailed(operation,ambiguous);toast(ambiguous?uiText('Отправка не подтверждена. Проверь переписку перед повтором.'):e.message);}}finally{if(ordinarySending===operation){ordinarySending=null;busy=false;if(ordinaryCurrent(operation.identity)&&ordinarySame(ordinaryIdentity,operation.identity)&&active===c&&ordinaryFocusAllowed())$('message').focus();}}};
 $('message').onkeydown=e=>composerEnter(e,composerComposing,()=>{if(!busy&&!$('composer').hidden)$('composer').requestSubmit();});
 installComposerSendFocus($('composer').querySelector?.('.send'),$('message'),()=>composerComposing);
 $('messages').addEventListener('scroll',scheduleVisibleRead,{passive:true});
