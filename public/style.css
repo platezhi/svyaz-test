@@ -481,7 +481,7 @@ dialog::backdrop{background:#0005}
 @media(max-width:330px){.settings-row{gap:9px;padding-inline:11px;font-size:15px}.settings-value{font-size:12px}.settings-row:not(:last-child)::after{left:50px}}
 
 /* Floating glass navigation, with room for the iPhone home indicator. */
-:root{--svyaz-ui-version:svyaz-1-9-196;--nav-glass:rgba(255,255,255,.83);--nav-edge:rgba(28,43,60,.13);--nav-active:rgba(51,139,215,.13);--nav-shadow:0 5px 18px rgba(28,43,60,.08)}
+:root{--svyaz-ui-version:svyaz-1-9-198;--nav-glass:rgba(255,255,255,.83);--nav-edge:rgba(28,43,60,.13);--nav-active:rgba(51,139,215,.13);--nav-shadow:0 5px 18px rgba(28,43,60,.08)}
 :root[data-theme="dark"]{--nav-glass:rgba(33,34,38,.89);--nav-edge:rgba(255,255,255,.17);--nav-active:rgba(94,164,234,.22);--nav-shadow:0 5px 18px rgba(0,0,0,.24)}
 #sidebar>footer{border-top:0;background:transparent;padding:5px 16px 4px}
 /* One porcelain capsule; real navigation buttons and labels, no individual rims. */
@@ -1643,6 +1643,26 @@ html[data-round-input="pointer"] :is(button,a[href],[role="button"],[role="link"
 .direct-message-actions>button.danger>svg{color:inherit}
 .direct-message-actions>button:hover,.direct-message-actions>button:focus-visible{background:var(--selected)}
 @media(forced-colors:active){.direct-message-actions{background:Canvas;border:1px solid ButtonText;box-shadow:none}}
+
+/* Read-only capabilities sheet; follows normal settings scroll and spacing. */
+#modal.detail-sheet #modal-body:has(>.capabilities-page){grid-auto-rows:max-content}
+.capabilities-page{display:grid;min-width:0;gap:16px}
+.capabilities-page .capabilities-intro,.capabilities-page .capabilities-version{margin:0;color:var(--muted);line-height:1.45}
+.capabilities-section{min-width:0;display:grid;gap:8px}
+.capabilities-section>h3{margin:0 8px;font-size:15px;font-weight:650;color:var(--text)}
+.capabilities-card{min-width:0}
+.capability-row{padding:12px 16px;min-width:0}
+.capability-row+.capability-row{border-top:1px solid var(--sheet-rule)}
+.capability-row-top{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;justify-content:space-between}
+.capability-row-top h4{font-size:15px;line-height:1.35;min-width:0;flex:1 1 144px;margin:0;font-weight:600;color:var(--text);overflow-wrap:anywhere}
+.capability-status{font-size:12px;line-height:1.4;font-weight:650;white-space:nowrap;flex:none}
+.capability-ready{color:#237442}
+.capability-limited{color:#926010}
+.capability-planned{color:var(--muted)}
+:root[data-theme="dark"] .capability-ready{color:#8cdbab}
+:root[data-theme="dark"] .capability-limited{color:#f3c376}
+.capability-row>p{margin:5px 0 0;font-size:13px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+@media(forced-colors:active){.capability-status{color:CanvasText}}
 
 /* Entry pages use the same local mascot and action materials as authenticated
    screens. Keep their native forms, labels, input semantics and callbacks. */

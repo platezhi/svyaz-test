@@ -1,5 +1,5 @@
 import {createUiGlyph,markUiAvatarInitial,preloadUiAvatarAtlas,UI_NAV_RECESS,UI_ASSET_FILES} from './ui-assets.js?v=10';
-import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.188-i18n1';
+import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.198-capabilities1';
 void preloadUiAvatarAtlas(document.documentElement);
 /* composer-clay-preload */
 (function preloadComposerClay(){
@@ -3086,7 +3086,7 @@ function invitationEntry(beforeLogin=false){const field=node('input');field.plac
 $('new-compose').onclick=openHomePlus;$('connect').onclick=()=>invitationEntry();$('home-search-input').oninput=filterHomeContacts;$('home-search').onsubmit=e=>{e.preventDefault();filterHomeContacts();};$('clear-search').onclick=clearHomeSearch;$('chat-search-toggle').onclick=toggleChatSearch;$('e2ee-toggle').onclick=()=>void showE2EE();$('chat-search-input').oninput=()=>scheduleChatSearch();$('chat-search-bar').onsubmit=e=>{e.preventDefault();scheduleChatSearch(true);};$('chat-search-close').onclick=()=>{clearChatSearch();void markRead();};$('notification-button').onclick=showNotifications;
 function repoName(raw){const v=raw.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');return /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(v)?v:null;}
 function newerVersion(latest,current){const a=latest.split('.').map(Number),b=current.split('.').map(Number);for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]>b[i];}return false;}
-const CLIENT_VERSION='1.9.196';
+const CLIENT_VERSION='1.9.198';
 // The worker can deploy JS and CSS on different edges momentarily; never rely on an old cached stylesheet.
 let matchingStyleLoad=null;
 function hasMatchingStyles(){try{return getComputedStyle(document.documentElement).getPropertyValue('--svyaz-ui-version').trim()==='svyaz-'+CLIENT_VERSION.replace(/\./g,'-');}catch{return false;}}
@@ -3414,6 +3414,127 @@ function showReceiverSecret(data,session){
  url.readOnly=true;url.value=location.origin+data.path;url.setAttribute('aria-label',uiText('Адрес входящих событий'));
  modal(uiText('Ключ источника'),node('p',uiText('Сохрани этот ключ в своём доверенном источнике. Другого просмотра не будет. В ссылке ключа нет.')),url,btn(uiText('Скопировать адрес'),()=>{if(receiverScreenLive(session,field))return copy(url.value);}),field,btn(uiText('Показать ключ'),()=>{if(receiverScreenLive(session,field))field.type=field.type==='password'?'text':'password';}),btn(uiText('Скопировать ключ'),()=>{if(receiverScreenLive(session,field))return copy(field.value);}),node('small',uiText('POST JSON UTF-8, заголовки X-Svyaz-Time, X-Svyaz-Event, X-Svyaz-Signature. Подпись HMAC SHA-256; спецификация в документации проекта.')),receiverGuideButton(session,url,data.id),btn(uiText('Готово'),()=>{if(!receiverScreenLive(session,field))return;field.value='';closeModal();showReceiverSources();},'primary'));
 }
+// Version whose capability inventory was reviewed (not a live server probe).
+const capabilityDescriptionVersion='1.9.196';
+const capabilitySections=[
+ [
+  "Общение и контакты",
+  [
+   [
+    "ready",
+    "Личные чаты",
+    "Приглашения, история на своих серверах, поиск, непрочитанные и отметки доставки."
+   ],
+   [
+    "ready",
+    "Действия с сообщениями",
+    "Ответ и пересылка через черновик, копирование, изменение и удаление только у себя. Для защищённых сообщений действуют ограничения."
+   ],
+   [
+    "ready",
+    "Фото, видео и файлы",
+    "Вложения, голосовые и видеокружки, предпросмотр и скачивание. Без сквозного шифрования; защищённые чаты не принимают вложения."
+   ],
+   [
+    "limited",
+    "Группы",
+    "Приглашения, чат, счётчики и управление участниками. Требуются поддерживаемая версия и включение на сервере; групповые медиа доступны не на всех серверах."
+   ],
+   [
+    "limited",
+    "Аудио- и видеозвонки",
+    "Прямые звонки, журнал и сигналы в открытом приложении. Успех зависит от сети, разрешений и браузера; фоновый звонок не гарантирован."
+   ]
+  ]
+ ],
+ [
+  "ИИ, каналы и интеграции",
+  [
+   [
+    "limited",
+    "Пять ИИ-провайдеров",
+    "GPT, Grok, Claude, Gemini и DeepSeek: явные запросы с собственным API-ключом. Личные диалоги, анализ вложений и ИИ в группах требуют отдельных настроек; API может быть платным."
+   ],
+   [
+    "limited",
+    "Документы и генерация",
+    "Часть функций анализа и создания файлов и изображений реализована с отдельными разрешениями. Доступ зависит от сервера, провайдера и модели; генерация видео не заявлена как готовая."
+   ],
+   [
+    "limited",
+    "Личные каналы",
+    "Лента записей и фото владельца; требуется включение. Автоматический сбор новостей и публикация от ИИ не гарантированы этой версией."
+   ],
+   [
+    "limited",
+    "Агенты и API-приёмник",
+    "Локальная метка агента и заданное владельцем расписание проверки; подписанные входящие события. Telegram Bot API — отдельное ограниченное подключение, не вся переписка Telegram."
+   ]
+  ]
+ ],
+ [
+  "Безопасность и устройства",
+  [
+   [
+    "ready",
+    "Свой сервер",
+    "Личная история, вход по ключу, профиль, настройки, очистка памяти. Общей базы сообщений нет."
+   ],
+   [
+    "limited",
+    "Сквозное шифрование текста",
+    "Экспериментально: новые тексты после сверки ключей обеих сторон. Не прошли независимый аудит; старые сообщения, профили, вложения и группы не покрываются. Потеря локального ключа может лишить доступа к истории."
+   ],
+   [
+    "limited",
+    "Уведомления и установка",
+    "Веб-приложение можно добавить на экран. На iPhone фоновые уведомления зависят от установленного веб-приложения, разрешений и iOS; камера, микрофон и выбор файлов зависят от браузера."
+   ]
+  ]
+ ],
+ [
+  "Следующий этап",
+  [
+   [
+    "planned",
+    "Matrix 2.0 и совместимость",
+    "Отдельные эксперименты; не часть рабочей версии."
+   ],
+   [
+    "planned",
+    "Передача файлов напрямую по WebRTC",
+    "В разработке. Сейчас обычные вложения передаются через серверы."
+   ],
+   [
+    "planned",
+    "Конференции LiveKit, экран и управление ПК",
+    "Планы и прототипы, не доступны в рабочей версии."
+   ],
+   [
+    "planned",
+    "Автоматический перевод и закрепление",
+    "Не готовы в рабочей версии."
+   ]
+  ]
+ ]
+];
+
+function showCapabilities(){
+ const statuses={ready:'Работает',limited:'Ограниченно',planned:'В разработке'};
+ const page=node('div',undefined,'capabilities-page');
+ page.append(node('p',uiText('Сводка по текущей версии приложения. Статус «Работает» означает, что функция реализована; это не гарантия работы на любом устройстве. Некоторые функции требуют включения на своём сервере.'),'capabilities-intro'),node('small',uiText('Состав функций по коду версии: ')+capabilityDescriptionVersion,'capabilities-version'));
+ for(const [name,items] of capabilitySections){
+  const section=node('section',undefined,'capabilities-section'),heading=node('h3',uiText(name)),card=node('div',undefined,'settings-group capabilities-card');
+  section.append(heading,card);
+  for(const [status,title,description] of items){
+   const row=node('article',undefined,'capability-row'),top=node('div',undefined,'capability-row-top'),badge=node('span',uiText(statuses[status]),'capability-status capability-'+status);
+   top.append(node('h4',uiText(title)),badge);row.append(top,node('p',uiText(description)));card.append(row);
+  }
+  page.append(section);
+ }
+ modal(uiText('Возможности'),page);
+}
+
 function showSettings(){
  // A slow network or Safari CSS serialization must never prevent entry to settings.
  void ensureCurrentStyles().catch(()=>{});
@@ -3434,6 +3555,7 @@ function showSettings(){
   ),
   settingsGroup(
    settingsRow(uiText('Память и очистка'),'storage','sky',showStorageSettings),
+   settingsRow(uiText('Возможности'),'info','blue',showCapabilities),
    settingsRow(uiText('О версии'),'info','blue',showVersionInfo,CLIENT_VERSION),
    settingsRow(uiText('Как это работает'),'info','blue',showAbout),
    settingsRow(uiText('Проверить обновления'),'update','blue',checkUpdates,updateAvailable?uiText('Есть новое'):'')

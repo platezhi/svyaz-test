@@ -27,7 +27,7 @@ function fixture(language='ru',enabled=true){
   toast:t=>toasts.push(t),workerOrigin:s=>s,pendingKey:'fixture-pending',sessionStorage:{setItem:(...v)=>pending.push(v)},validInvite:s=>s,
   api:async(path,body)=>{requests.push({path,body});return outcome;}
  });
- vm.runInContext([take('const modalHistory=[];','// Mirror picker controls'),take('function renderModalScreen(','function sheetCard('),take('function showSettings(){','void startSettingsClay();'),
+ vm.runInContext([take('const modalHistory=[];','// Mirror picker controls'),take('function renderModalScreen(','function sheetCard('),take('const capabilityDescriptionVersion=','void startSettingsClay();'),
   take("const groupsMvpWarning=",'function groupChatAvatar('),take('function invitationEntry(beforeLogin=false){',"$('new-compose').onclick="),
   'groupsMvpEntry='+enabled+';groupsMvpKey=key;function groupsMvpView(group){groupsMvpDialog(uiText("Группы · чат"),node("p",group));}globalThis.ui={settings:showSettings,join:groupsMvpJoin,personal:invitationEntry,back:modalBack,close:closeModal,history:modalHistory};'].join('\n'),context);
  const click=text=>{const el=find(elements['modal-body'],x=>x.tagName==='BUTTON'&&x.textContent===uiText(text));assert.ok(el,text);return el.onclick();};
