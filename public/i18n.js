@@ -96,6 +96,7 @@ const english=Object.freeze({
  "Переслать вложение": "Forward attachment",
  "Останавливаем следующие отправки. Уже начатую проверь в переписке.": "Stopping further sends. Check the conversation for a send already started.",
  "Вложение будет отправлено отдельно каждому выбранному получателю. До 4 МБ на файл; учитывается лимит хранилища. Черновики не изменяются.": "The attachment is sent separately to each selected recipient. Up to 4 MB per file, subject to storage limits. Drafts stay unchanged.",
+ "Не удалось подтвердить прочтение": "Unable to confirm that the post was read",
  "Пересылка доступна только для обычного текста без вложений и защищённых чатов.": "Forwarding is available only for ordinary text, not attachments or protected chats.",
  "Получатель: ": "Recipient: ",
  "Откроется черновик. Сообщение уйдёт только после нажатия отправки.": "A draft opens. The message is sent only after you press Send.",

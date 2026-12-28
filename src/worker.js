@@ -786,7 +786,7 @@ return async function channelsOwner(r,env,url,{json,err,first,rows,run,payload})
  const unavailable=()=>err('Личные каналы пока недоступны',404);
  if(!channelsEnabled(env))return unavailable();
  const db=env.DB,path=url.pathname,method=r.method;
- if(!((method==='GET'&&(path==='/api/channels/list'||path==='/api/channels/posts'||path==='/api/channels/photo'))||(method==='POST'&&(path==='/api/channels/create'||path==='/api/channels/post'||path==='/api/channels/avatar'||path==='/api/channels/photo-post'))))return err('Неизвестный запрос',404);
+ if(!((method==='GET'&&(path==='/api/channels/list'||path==='/api/channels/posts'||path==='/api/channels/photo'))||(method==='POST'&&(path==='/api/channels/create'||path==='/api/channels/post'||path==='/api/channels/avatar'||path==='/api/channels/photo-post'||path==='/api/channels/read'))))return err('Неизвестный запрос',404);
  // Only the exact absent schema may be set up on explicit valid Create.
  // Partial migration fails closed; never touch an existing object's structure.
  const schemaState=async()=>{
@@ -801,14 +801,20 @@ return async function channelsOwner(r,env,url,{json,err,first,rows,run,payload})
  const photoSupported=schema==='ready'&&(await first(db,"SELECT count(*) n FROM sqlite_master WHERE (type='table' AND name='personal_channel_post_photos') OR (type='trigger' AND name='personal_channel_photo_quota' AND tbl_name='personal_channel_post_photos')"))?.n===2;
  const photoProjection=photoSupported?',EXISTS(SELECT 1 FROM personal_channel_post_photos a WHERE a.post=personal_channel_posts.id) AS photo':'';
  const photoMeta=photoSupported?{photoSupported:true}:{};
- const list=()=>rows(db,'SELECT '+channelProjection+avatarSelect+' FROM personal_channels c LEFT JOIN personal_channel_posts p ON p.channel=c.id'+avatarJoin+' GROUP BY c.id ORDER BY updated DESC,c.id DESC LIMIT '+limits.channels);
- const channel=channelId=>first(db,'SELECT '+channelProjection+avatarSelect+' FROM personal_channels c LEFT JOIN personal_channel_posts p ON p.channel=c.id'+avatarJoin+' WHERE c.id=? GROUP BY c.id',channelId);
- const post=postId=>first(db,'SELECT '+postProjection+photoProjection+' FROM personal_channel_posts WHERE id=?',postId);
+ const readSupported=schema==='ready'&&(await first(db,"SELECT count(*) n FROM sqlite_master WHERE (type='table' AND name IN ('personal_channel_post_seq','personal_channel_read_cursor')) OR (type='index' AND name='personal_channel_seq_order' AND tbl_name='personal_channel_post_seq') OR (type='trigger' AND name='personal_channel_seq_insert' AND tbl_name='personal_channel_posts')"))?.n===4;
+ const readMeta=readSupported?{readSupported:true}:{};
+ const readProjection=readSupported?',COALESCE(r.through_seq,0) AS readCursor,COALESCE(max(q.seq),0) AS latestSeq,COUNT(CASE WHEN p.id IS NOT NULL AND (q.seq IS NULL OR q.seq>COALESCE(r.through_seq,0)) THEN 1 END) AS unread':'';
+ const readJoin=readSupported?' LEFT JOIN personal_channel_post_seq q ON q.post=p.id AND q.channel=c.id LEFT JOIN personal_channel_read_cursor r ON r.channel=c.id':'';
+ const seqProjection=readSupported?',(SELECT seq FROM personal_channel_post_seq WHERE post=personal_channel_posts.id AND channel=personal_channel_posts.channel) AS seq':'';
+
+ const list=()=>rows(db,'SELECT '+channelProjection+avatarSelect+readProjection+' FROM personal_channels c LEFT JOIN personal_channel_posts p ON p.channel=c.id'+avatarJoin+readJoin+' GROUP BY c.id ORDER BY updated DESC,c.id DESC LIMIT '+limits.channels);
+ const channel=channelId=>first(db,'SELECT '+channelProjection+avatarSelect+readProjection+' FROM personal_channels c LEFT JOIN personal_channel_posts p ON p.channel=c.id'+avatarJoin+readJoin+' WHERE c.id=? GROUP BY c.id',channelId);
+ const post=postId=>first(db,'SELECT '+postProjection+photoProjection+seqProjection+' FROM personal_channel_posts WHERE id=?',postId);
  const query=url.searchParams;
  if(method==='GET'&&path==='/api/channels/list'){
   if([...query].length)return err('Неверный запрос');
   if(schema==='absent')return json({version:1,channels:[],manualOnly:true,setupRequired:true});
-  return json({version:1,channels:await list(),manualOnly:true,...avatarMeta});
+  return json({version:1,channels:await list(),manualOnly:true,...avatarMeta,...readMeta});
  }
  if(method==='GET'&&path==='/api/channels/photo'){
   if(!photoSupported)return unavailable();
@@ -826,18 +832,29 @@ return async function channelsOwner(r,env,url,{json,err,first,rows,run,payload})
   if(!info)return err('Канал не найден',404);
   let page;
   if(before!==null){
-   const cursor=await first(db,'SELECT id,created FROM personal_channel_posts WHERE channel=? AND id=?',channelId,before);
-   if(!cursor)return err('Неверный курсор');
-   page=await rows(db,'SELECT '+postProjection+photoProjection+' FROM personal_channel_posts WHERE channel=? AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT '+(limits.page+1),channelId,cursor.created,cursor.created,cursor.id);
-  }else page=await rows(db,'SELECT '+postProjection+photoProjection+' FROM personal_channel_posts WHERE channel=? ORDER BY created DESC,id DESC LIMIT '+(limits.page+1),channelId);
+   const cursor=await first(db,'SELECT id,created'+seqProjection+' FROM personal_channel_posts WHERE channel=? AND id=?',channelId,before);
+   if(!cursor||readSupported&&!Number.isSafeInteger(cursor.seq))return err('Неверный курсор');
+   page=readSupported?await rows(db,'SELECT '+postProjection+photoProjection+seqProjection+' FROM personal_channel_posts WHERE channel=? AND (SELECT seq FROM personal_channel_post_seq WHERE post=personal_channel_posts.id AND channel=personal_channel_posts.channel)<? ORDER BY seq DESC LIMIT '+(limits.page+1),channelId,cursor.seq):await rows(db,'SELECT '+postProjection+photoProjection+' FROM personal_channel_posts WHERE channel=? AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT '+(limits.page+1),channelId,cursor.created,cursor.created,cursor.id);
+  }else page=await rows(db,'SELECT '+postProjection+photoProjection+seqProjection+' FROM personal_channel_posts WHERE channel=? ORDER BY '+(readSupported?'seq DESC':'created DESC,id DESC')+' LIMIT '+(limits.page+1),channelId);
   const more=page.length>limits.page;page=page.slice(0,limits.page).reverse();
-  return json({channel:info,posts:page,more,nextBefore:more?page[0].id:null,...avatarMeta,...photoMeta});
+  return json({channel:info,posts:page,more,nextBefore:more?page[0].id:null,...avatarMeta,...photoMeta,...readMeta});
  }
  if([...query].length)return err('Неверный запрос');
  const requestLimit=path==='/api/channels/photo-post'?photoRequest:limits.request;
  const length=r.headers.get('content-length');
  if(length!==null&&(!/^\d{1,12}$/.test(length)||Number(length)>requestLimit))return err('Слишком большой запрос',413);
  let b;try{b=await payload(r,requestLimit);}catch(e){return e?.message==='Слишком большой запрос'?err('Слишком большой запрос',413):err('Неверный запрос');}
+ if(path==='/api/channels/read'){
+  if(!readSupported)return unavailable();
+  if(!exact(b,'channel,post,seq')||!id(b.channel)||!id(b.post)||!Number.isSafeInteger(b.seq)||b.seq<1)return err('Неверная отметка прочтения',400);
+  // The cursor must resolve to an existing exact post in this channel. A
+  // client timestamp, catalog count, or guessed future sequence is never used.
+  const exactPost=await first(db,'SELECT seq FROM personal_channel_post_seq WHERE channel=? AND post=? AND seq=?',b.channel,b.post,b.seq);
+  if(!exactPost)return err('Запись не найдена',409);
+  await run(db,'INSERT INTO personal_channel_read_cursor(channel,through_seq) SELECT channel,seq FROM personal_channel_post_seq WHERE channel=? AND post=? AND seq=? ON CONFLICT(channel) DO UPDATE SET through_seq=excluded.through_seq WHERE excluded.through_seq>personal_channel_read_cursor.through_seq',b.channel,b.post,b.seq);
+  const updated=await channel(b.channel);if(!updated)return err('Канал не найден',404);
+  return json({readSupported:true,channel:updated});
+ }
  if(path==='/api/channels/photo-post'){
   if(!photoSupported)return unavailable();
   if(!exact(b,'channel,consent,id,jpeg,text')||b.consent!==true||!id(b.channel)||!id(b.id))return err('Неверное действие публикации');

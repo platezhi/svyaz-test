@@ -45,7 +45,8 @@ test('schedule persistence is owner namespaced, bound to original peer, clearabl
 });
 test('existing actual list and direct history render path add marker; unread badge stays distinct; no new fetch/setInterval',()=>{
  assert.match(source,/agentCheckMarker\(c,'list'\);if\(timer\)b.append\(timer\);\}[\s\S]*?if\(isChats&&c.unread\)/);
- assert.match(source,/agentCheckMarker\(c,'chat'\);if\(marker\)\{area.append\(marker\);agentCheckTick\(\);\}/);
+ assert.match(source,/agentCheckMarker\(c,'chat'\);if\(marker\)\{desired.push\(marker\);hasAgentMarker=true;\}/);
+ assert.match(source,/ordinaryReconcileRows\(area,desired\);[\s\S]*?else for\(const row of desired\)area.append\(row\);\s*if\(hasAgentMarker\)agentCheckTick\(\);/);
  assert.match(source,/showAgentCheckSettings\(c,profileAnchor\)/);
  assert.match(css,/agent-check-list\{flex:0 1 auto;min-width:0;max-width:76px/);
  assert.doesNotMatch(code,/fetch\s*\(|api\s*\(|setInterval\s*\(/);

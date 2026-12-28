@@ -5,7 +5,7 @@ import {readFileSync,readdirSync} from 'node:fs';
 import worker from '../src/worker.js';
 const migrations=new URL('../migrations/',import.meta.url);
 const files=readdirSync(migrations).filter(x=>x.endsWith('.sql')).sort();
-const schema=old=>files.filter(x=>!old||!x.startsWith('0032_')).map(x=>readFileSync(new URL(x,migrations),'utf8')).join('\n');
+const schema=old=>files.filter(x=>!old||!x.startsWith('0032_')&&!x.startsWith('0046_')).map(x=>readFileSync(new URL(x,migrations),'utf8')).join('\n');
 const id=n=>n.toString(16).padStart(32,'0');
 function node(t,enabled=true,old=false,letter='a'){
  const local=new DatabaseSync(':memory:');local.exec('PRAGMA foreign_keys=ON;'+schema(old));
@@ -150,4 +150,41 @@ test('photo quota and total post cap roll back atomically without deleting old r
  for(let i=0;i<199;i++)addPost.run(id(2000+i),id(2),'old');
  assert.equal((await submit(2,9002)).status,409);assert.equal(n.local.prepare('SELECT count(*) n FROM personal_channel_posts WHERE id=?').get(id(9002)).n,0);
  assert.equal((await submit(2,9001)).status,200);
+});
+
+test('owner read cursor survives two devices, stale and lost ACK, same/backwards clock and concurrent new posts without false read',async t=>{
+ prohibitFetch(t);const n=node(t),other=node(t,true,false,'b');await ok(await create(n,1));await ok(await create(n,2));
+ await ok(await post(n,1,101,'First'));const snapshot=await ok(await history(n,1));assert.equal(snapshot.readSupported,true);assert.equal(snapshot.channel.unread,1);assert.equal(snapshot.channel.readCursor,0);
+ const seen=snapshot.posts[0];assert.ok(seen.seq>0);
+ // A second device/old worker writes a new post before the first device's ACK.
+ n.local.prepare('INSERT INTO personal_channel_posts(id,channel,text,created) VALUES(?,?,?,?)').run(id(102),id(1),'New unseen',seen.created-1000);
+ const latest=(await ok(await history(n,1))).posts.at(-1);assert.equal(latest.id,id(102));assert.ok(latest.seq>seen.seq);
+ const mark=(c,p,seq,key=n.env.OWNER_KEY)=>req(n,'/api/channels/read',{channel:id(c),post:p,seq},key);
+ assert.equal((await mark(1,seen.id,seen.seq,'wrong')).status,401);assert.equal((await mark(2,seen.id,seen.seq)).status,409);assert.equal((await mark(1,seen.id,latest.seq)).status,409);
+ assert.equal((await mark(1,seen.id,Number.MAX_SAFE_INTEGER)).status,409);
+ assert.equal((await req(other,'/api/channels/read',{channel:id(1),post:seen.id,seq:seen.seq},n.env.OWNER_KEY)).status,401);
+ const first=await ok(await mark(1,seen.id,seen.seq));assert.equal(first.channel.unread,1);assert.equal(first.channel.readCursor,seen.seq);
+ // Same lost-response replay is idempotent; another device sees same unread.
+ assert.deepEqual(await ok(await mark(1,seen.id,seen.seq)),first);
+ assert.equal((await ok(await list(n))).channels.find(c=>c.id===id(1)).unread,1);
+ const parallel=await Promise.all([mark(1,latest.id,latest.seq),mark(1,seen.id,seen.seq)]);for(const res of parallel)assert.equal(res.status,200);
+ const after=(await ok(await list(n))).channels.find(c=>c.id===id(1));assert.equal(after.readCursor,latest.seq);assert.equal(after.unread,0);
+ await ok(await post(n,1,103,'Later'));assert.equal((await ok(await list(n))).channels.find(c=>c.id===id(1)).unread,1);
+ assert.equal((await ok(await mark(1,seen.id,seen.seq))).channel.unread,1);
+ n.env.SVYAZ_AI_CHANNELS='0';assert.equal((await mark(1,latest.id,latest.seq)).status,404);n.env.SVYAZ_AI_CHANNELS='1';
+ assert.equal(n.local.prepare('SELECT count(*) n FROM messages').get().n,0);assert.equal(n.local.prepare('SELECT count(*) n FROM gpt_requests').get().n,0);
+});
+
+test('0046 upgrades existing channels without changing posts or read assumptions; old server fallback and old writes remain compatible',async t=>{
+ prohibitFetch(t);const n=node(t);n.local.exec('DROP TRIGGER personal_channel_seq_insert; DROP TABLE personal_channel_read_cursor; DROP TABLE personal_channel_post_seq;');
+ await ok(await create(n,1));await ok(await post(n,1,101,'Old first'));await ok(await post(n,1,102,'Old second'));
+ const snapshot=()=>n.local.prepare('SELECT * FROM personal_channel_posts ORDER BY id').all(),before=snapshot();
+ const legacy=await ok(await list(n));assert.equal(legacy.readSupported,undefined);assert.equal(legacy.channels[0].unread,undefined);
+ assert.equal((await req(n,'/api/channels/read',{channel:id(1),post:id(101),seq:1})).status,404);
+ const migration=readFileSync(new URL('0046_channel_read_cursor.sql',migrations),'utf8');n.local.exec(migration);n.local.exec(migration);
+ assert.deepEqual(snapshot(),before);assert.deepEqual(n.local.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(n.local.prepare('SELECT count(*) n FROM personal_channel_post_seq').get().n,2);
+ const upgraded=await ok(await list(n));assert.equal(upgraded.channels[0].unread,2);assert.equal(upgraded.channels[0].readCursor,0);
+ const page=await ok(await history(n,1));const last=page.posts.at(-1);await ok(await req(n,'/api/channels/read',{channel:id(1),post:last.id,seq:last.seq}));
+ n.local.prepare('INSERT INTO personal_channel_posts(id,channel,text,created) VALUES(?,?,?,?)').run(id(103),id(1),'Old writer post',1);
+ const newPage=await ok(await history(n,1));assert.equal(newPage.channel.unread,1);assert.equal(newPage.posts.at(-1).id,id(103));assert.ok(newPage.posts.at(-1).seq>last.seq);
 });

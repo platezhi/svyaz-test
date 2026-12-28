@@ -9,7 +9,7 @@ const code=app.slice(app.indexOf('// Media controls:'),app.indexOf("let recordin
 const actualRender=app.slice(app.indexOf('function renderMessages(force=false,prepend=false)'),app.indexOf('// Lightweight invalidation polling.'));
 const renderFixture=`
  let me='Owner',messages=[],more=false,lastSignature='',ownAvatarVersion=0,ownAvatarPresent=false;
- const chatCache=new Map(),paintAvatar=()=>{},markRead=()=>{},currentChatTag=()=> 'fixture';
+ const chatCache=new Map(),paintAvatar=()=>{},uiIcon=()=>node('svg'),readReceiptLabel=()=>'',markRead=()=>{},currentChatTag=()=> 'fixture';
  const fetchCachedChat=async contact=>chatCache.get(contact);
  `+actualRender+`
  async function refreshFixtureMessages(next){chatCache.set(active,{items:next,more:false,tag:currentChatTag(active)});return loadMessages();}
@@ -23,7 +23,8 @@ function el(tag,text,cl){
  return {tag,children:[],attrs:{},textContent:text||'',dataset:{},parent:null,root:false,hidden:false,
   get isConnected(){return this.root||!!this.parent?.isConnected;},getBoundingClientRect(){const p=this.parent;if(!p?.rowHeight)return null;const top=p.children.slice(0,p.children.indexOf(this)).reduce((n,x)=>n+p.rowHeight(x),0)-p.scrollTop;return {top,bottom:top+p.rowHeight(this)};},get className(){return [...classes].join(' ');},
   classList:{contains:x=>classes.has(x),add:x=>classes.add(x),remove:x=>classes.delete(x),toggle(x,v=!classes.has(x)){if(v)classes.add(x);else classes.delete(x);return v;}},
-  append(...ch){for(const x of ch){x.remove();x.parent=this;this.children.push(x);}},
+  append(...ch){for(const raw of ch){const x=typeof raw==='string'?el('#text',raw):raw;x.remove();x.parent=this;this.children.push(x);}},
+  insertBefore(x,ref){x.remove();x.parent=this;const i=ref?this.children.indexOf(ref):this.children.length;this.children.splice(i<0?this.children.length:i,0,x);},
   remove(){if(this.parent){this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null;}},
   replaceChildren(...ch){for(const x of this.children)x.parent=null;this.children=[];this.append(...ch);},
   replaceWith(x){const p=this.parent;if(p){const i=p.children.indexOf(this);this.remove();x.remove();x.parent=p;p.children.splice(i,0,x);}},
@@ -197,10 +198,33 @@ test('actual ordinary render stays latest as delayed decoded photos expand; manu
  h.view(5).target.children[0].children[0].emit('load');assert.equal(h.root.scrollTop,bottom());
  // A native scrollbar/wheel moves away from latest: future decode and sync do not jump down.
  h.root.scrollTop=30;h.client.ordinaryHistoryOnScroll();assert.equal(h.client.ordinaryHistoryState(h.root).follow,false);
- h.release(4);await until(()=>cacheIds(h).includes(4),'third mounted');h.view(4).target.children[0].children[0].emit('load');
+ await until(()=>h.blocked.has(id(4)),'third request started');h.release(4);await until(()=>cacheIds(h).includes(4),'third mounted');h.view(4).target.children[0].children[0].emit('load');
  assert.notEqual(h.root.scrollTop,bottom());const before=h.root.scrollTop;
  assert.equal(await h.client.refreshFixtureMessages(m),true);assert.equal(h.root.scrollTop,before);
  // Explicit open resets bottom-follow; late old contact geometry cannot repin a new session.
  h.client.ordinaryHistoryOpen();await h.client.refreshFixtureMessages(m.slice(0,6));assert.equal(h.root.scrollTop,bottom());
  const old=h.view(5).target;h.client.setActive('other-chat');h.root.scrollTop=0;h.client.ordinaryHistoryMediaChanged('fixture-chat','fixture-owner',old);assert.equal(h.root.scrollTop,0);
+});
+
+test('actual same-chat polling and history prepend keep exact unchanged DOM/media observers; receipt-only incoming state does not rebuild, deleted media is pruned',async t=>{
+ const m=await Promise.all([1,2,3,4,5].map(n=>msg(n))),h=fixture(t,{geometry:true});
+ await h.client.refreshFixtureMessages(m.slice(1,4));h.emit(2,3,4);await until(()=>cacheIds(h).length===3,'initial cache');
+ const row=n=>h.root.children.find(x=>x.dataset.messageId===id(n)),row2=row(2),row3=row(3),row4=row(4),view3=h.view(3),observer=h.observer();
+ h.root.scrollTop=0;h.client.ordinaryHistoryOnScroll();const anchor=row3.getBoundingClientRect().top;
+ await h.client.refreshFixtureMessages([{...m[1]},{...m[2],read_at:Date.now()},{...m[3]},m[4]]);
+ assert.equal(row(2),row2);assert.equal(row(3),row3);assert.equal(row(4),row4);assert.equal(h.view(3),view3);assert.equal(h.observer(),observer);assert.equal(observer.disconnected,undefined);
+ assert.equal(row3.getBoundingClientRect().top,anchor);
+ const before=row3.getBoundingClientRect().top;
+ await h.client.refreshFixtureMessages([m[0],{...m[1],peer_read_at:2,delivered:true},{...m[2],read_at:2},m[3],m[4]]);
+ assert.notEqual(row(2),row2);assert.equal(row(3),row3);assert.equal(h.view(3),view3);assert.equal(row3.getBoundingClientRect().top,before);
+ const removed=h.view(3).target;await h.client.refreshFixtureMessages([m[0],m[1],m[3],m[4]]);
+ assert.equal(removed.isConnected,false);assert.equal(h.view(3),undefined);assert.ok(!observer.targets.has(removed));assert.ok(!cacheIds(h).includes(3));
+});
+
+test('when exact scroll-anchor message is deleted, next surviving neighbor stays at its original viewport offset',async t=>{
+ const m=await Promise.all([1,2,3,4,5,6,7].map(n=>msg(n))),h=fixture(t,{geometry:true});
+ await h.client.refreshFixtureMessages(m);h.root.scrollTop=100;h.client.ordinaryHistoryOnScroll();const row=n=>h.root.children.find(r=>r.dataset.messageId===id(n));
+ const anchor=row(2),neighbor=row(3),offset=neighbor.getBoundingClientRect().top;assert.ok(anchor.getBoundingClientRect().bottom>0);
+ await h.client.refreshFixtureMessages(m.filter(v=>v.id!==id(2)));
+ assert.equal(row(3),neighbor);assert.equal(neighbor.getBoundingClientRect().top,offset);
 });

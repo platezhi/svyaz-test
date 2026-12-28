@@ -12,8 +12,8 @@ const all=(n,p)=>[...(p(n)?[n]:[]),...n.children.flatMap(c=>all(c,p))];
 function fixture(options={}){
  const modal=el('dialog'),body=el('div'),appNode=el('main'),slot=el('div');const requests=[],opens=[],photoFetches=[],observers=[];let fail=false;
  const io=class{constructor(callback,opts){this.callback=callback;this.opts=opts;this.targets=new Set();observers.push(this);}observe(target){this.targets.add(target);}unobserve(target){this.targets.delete(target);}disconnect(){this.targets.clear();}emit(target,visible){this.callback([{target,isIntersecting:visible}]);}};
- const ctx=vm.createContext({URL,Date,encodeURIComponent,AbortController,setTimeout,clearTimeout,document:{hidden:false},...(options.photos?{IntersectionObserver:io}:{}),fetch:async(url,init)=>{photoFetches.push({url,init});return new Response(new Uint8Array([255,216,255,217]),{headers:{'content-type':'image/jpeg','content-length':'4'}});},aiAnalysisB64:raw=>Buffer.from(raw).toString('base64'),key:'owner',me:'Owner',homeSection:'chats',aiDialogFilter:'channels',contactRenderSig:'',node:el,uiText:x=>x,uiLocale:()=> 'ru',uiIcon:()=>el('svg'),agentInfo:{gpt:{name:'GPT'}},id:()=>draft,$:id=>({'app':appNode,'modal':modal,'modal-body':body,'group-chat-heading':slot})[id],window:{open:(...args)=>opens.push(args)},modal:(title,...children)=>{modal.open=true;body.replaceChildren(...children);},closeModal:()=>{modal.open=false;body.replaceChildren();},btn:(title,fn,cl)=>Object.assign(el('button',title,cl),{onclick:fn}),renderContacts(){},api:async(path,row)=>{requests.push({path,row});if(path.startsWith('channels/posts?')){if(fail)throw Error('offline');return {channel,posts:[{channel:cid,id:pid,created,text:digest,source:'owner',...(options.photos?{photo:1}:{})}],more:false,nextBefore:null,avatarSupported:true,...(options.photos?{photoSupported:true}:{})};}if(path==='channels/post')return {post:{channel:cid,id:row.id,text:row.text,created:created+1,source:'owner'}};if(path==='channels/list')return {version:1,manualOnly:true,channels:[channel]};throw Error(path);}});
- vm.runInContext(code+'\nglobalThis.f={channelOpenFeed,channelPostSections,channelPostText,channelSourceUrl,channelPhotoRead,channelHasUnread,channelReadMarkers};',ctx);
+ const ctx=vm.createContext({URL,Date,encodeURIComponent,AbortController,setTimeout,clearTimeout,document:{hidden:false},...(options.photos?{IntersectionObserver:io}:{}),fetch:async(url,init)=>{photoFetches.push({url,init});return new Response(new Uint8Array([255,216,255,217]),{headers:{'content-type':'image/jpeg','content-length':'4'}});},aiAnalysisB64:raw=>Buffer.from(raw).toString('base64'),key:'owner',me:'Owner',homeSection:'chats',aiDialogFilter:'channels',contactRenderSig:'',node:el,uiText:x=>x,uiLocale:()=> 'ru',uiIcon:()=>el('svg'),agentInfo:{gpt:{name:'GPT'}},id:()=>draft,$:id=>({'app':appNode,'modal':modal,'modal-body':body,'group-chat-heading':slot})[id],window:{open:(...args)=>opens.push(args)},modal:(title,...children)=>{modal.open=true;body.replaceChildren(...children);},closeModal:()=>{modal.open=false;body.replaceChildren();},btn:(title,fn,cl)=>Object.assign(el('button',title,cl),{onclick:fn}),renderContacts(){},modalHistory:[],api:async(path,row)=>{requests.push({path,row});if(options.serverRead)return options.serverRead(path,row);if(path.startsWith('channels/posts?')){if(fail)throw Error('offline');return {channel,posts:[{channel:cid,id:pid,created,text:digest,source:'owner',...(options.photos?{photo:1}:{})}],more:false,nextBefore:null,avatarSupported:true,...(options.photos?{photoSupported:true}:{})};}if(path==='channels/post')return {post:{channel:cid,id:row.id,text:row.text,created:created+1,source:'owner'}};if(path==='channels/list')return {version:1,manualOnly:true,channels:[channel]};throw Error(path);}});
+ vm.runInContext(code+'\nglobalThis.f={channelOpenFeed,channelPostSections,channelPostText,channelSourceUrl,channelPhotoRead,channelHasUnread,channelReadMarkers,channelUnreadCount,refreshChannels,resetChannels,channelReadMerge,channelMarkSeen};',ctx);
  return {ctx,body,modal,requests,opens,photoFetches,observers,setFail:v=>fail=v,find:p=>find(body,p),screen:()=>body.children[0]};
 }
 test('explicit digest headings become separate visual cards without rewriting or losing original source/body',()=>{
@@ -77,4 +77,41 @@ test('opening the resource marks the loaded channel only after successful respon
  x.setFail(false);x.ctx.document.hidden=true;await x.ctx.f.channelOpenFeed(cid);assert.equal(x.ctx.f.channelHasUnread(channel),true);
  x.ctx.document.hidden=false;await x.ctx.f.channelOpenFeed(cid);assert.equal(x.ctx.f.channelHasUnread(channel),false);
  assert.equal(x.ctx.f.channelHasUnread({...channel,updated:channel.updated+1,posts:2}),true);
+});
+
+const readRow=(cursor=0,latest=1,unread=1,posts=1)=>({...channel,readCursor:cursor,latestSeq:latest,unread,posts});
+const readPost=(seq=1,id=pid)=>({channel:cid,id,created,text:digest,source:'owner',seq});
+const tick=()=>new Promise(r=>setImmediate(r));
+test('channel UI uses actual rendered ID/seq, leaves unread on failed ACK, replays once on existing catalog poll and does not acknowledge newer unseen post',async()=>{
+ let catalog=readRow(),fail=true,receipt=null;const x=fixture({serverRead:async(path,b)=>{
+  if(path==='channels/list')return {version:1,manualOnly:true,readSupported:true,channels:[catalog]};
+  if(path.startsWith('channels/posts?'))return {readSupported:true,channel:catalog,posts:[readPost()],more:false,nextBefore:null};
+  if(path==='channels/read'){receipt=b;if(fail)throw Error('offline');catalog=readRow(1,2,1,2);return {readSupported:true,channel:catalog};}throw Error(path);
+ }});
+ await x.ctx.f.refreshChannels();assert.equal(x.ctx.f.channelUnreadCount(),1);
+ await x.ctx.f.channelOpenFeed(cid);await tick();assert.equal(x.ctx.f.channelUnreadCount(),1);
+ assert.deepEqual(JSON.parse(JSON.stringify(receipt)),{channel:cid,post:pid,seq:1});
+ assert.equal(x.requests.filter(r=>r.path==='channels/read').length,1);
+ // New publication not actually rendered; only the older exact ACK may replay.
+ catalog=readRow(0,2,2,2);fail=false;await x.ctx.f.refreshChannels(true);await tick();
+ assert.equal(x.requests.filter(r=>r.path==='channels/read').length,2);
+ assert.equal(x.requests.filter(r=>r.path==='channels/read')[1].row.seq,1);assert.equal(x.ctx.f.channelUnreadCount(),1);
+ await x.ctx.f.refreshChannels(true);await tick();assert.equal(x.requests.filter(r=>r.path==='channels/read').length,2);
+});
+test('stale catalog after newer ACK cannot resurrect unread; hidden, stale modal or logout do not create new ACKs',async()=>{
+ let catalog=readRow(),hold=null,releaseRead;const x=fixture({serverRead:async(path,b)=>{
+  if(path==='channels/list'){if(hold)return hold;return {version:1,manualOnly:true,readSupported:true,channels:[catalog]};}
+  if(path.startsWith('channels/posts?'))return {readSupported:true,channel:catalog,posts:[readPost()],more:false,nextBefore:null};
+  if(path==='channels/read')return new Promise(resolve=>{releaseRead=()=>{catalog=readRow(1,1,0);resolve({readSupported:true,channel:catalog});};});
+  throw Error(path);
+ }});
+ await x.ctx.f.refreshChannels();
+ x.ctx.document.hidden=true;await x.ctx.f.channelOpenFeed(cid);await tick();assert.equal(x.requests.filter(r=>r.path==='channels/read').length,0);x.ctx.document.hidden=false;
+ await x.ctx.f.channelOpenFeed(cid);await tick();assert.equal(x.requests.filter(r=>r.path==='channels/read').length,1);assert.equal(x.ctx.f.channelUnreadCount(),1);
+ let resolveList;hold=new Promise(resolve=>resolveList=resolve);const old=x.ctx.f.refreshChannels(true);
+ releaseRead();await tick();assert.equal(x.ctx.f.channelUnreadCount(),0);
+ resolveList({version:1,manualOnly:true,readSupported:true,channels:[readRow()]});await old;
+ assert.equal(x.ctx.f.channelUnreadCount(),0);
+ // New session cannot replay the old receipt.
+ x.ctx.f.resetChannels();assert.equal(x.ctx.f.channelUnreadCount(),null);
 });
