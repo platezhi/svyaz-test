@@ -41,7 +41,7 @@ async function same(a,b) {if(typeof a!=='string'||typeof b!=='string'||a.length>
 async function payload(r,maxBytes=24000){if(!(r.headers.get('content-type')||'').includes('application/json'))throw Error('Неверный формат');const reader=r.body?.getReader();if(!reader)throw Error('Нет данных');let parts=[],length=0;while(true){const {done,value}=await reader.read();if(done)break;length+=value.length;if(length>maxBytes){await reader.cancel();throw Error('Слишком большой запрос');}parts.push(value);}const all=new Uint8Array(length);let off=0;for(const p of parts){all.set(p,off);off+=p.length;}const result=JSON.parse(new TextDecoder().decode(all));if(!result||typeof result!=='object'||Array.isArray(result))throw Error('Неверный запрос');return result;}
 // Optional edge limiter. No attacker-controlled rate rows are ever written to D1.
 // IP identifies a source bucket, not a user or federation peer; never use XFF/from.
-const FEDERATION_PATHS=new Set(['/federation/message','/federation/read','/federation/profile','/federation/e2ee-key','/federation/e2ee-ready','/federation/accept','/federation/pair-check','/federation/reconnect','/federation/reconnect-verify','/federation/call','/federation/media-capabilities','/federation/media-start','/federation/media-part','/federation/media-finish','/federation/group-invite-receipt','/federation/media-forward-capabilities','/federation/media-forward-start','/federation/media-forward-part','/federation/media-forward-finish']);
+const FEDERATION_PATHS=new Set(['/federation/message','/federation/read','/federation/profile','/federation/e2ee-key','/federation/e2ee-ready','/federation/accept','/federation/pair-check','/federation/reconnect','/federation/reconnect-verify','/federation/call','/federation/screen-share-capability','/federation/screen-share-signal','/federation/media-capabilities','/federation/media-start','/federation/media-part','/federation/media-finish','/federation/group-invite-receipt','/federation/media-forward-capabilities','/federation/media-forward-start','/federation/media-forward-part','/federation/media-forward-finish']);
 const rateEnabled=env=>env.RATE_LIMIT_MVP_ENABLED==='1'&&typeof env.RATE_LIMIT_MVP_KEY==='string'&&env.RATE_LIMIT_MVP_KEY.length>=32&&env.RATE_LIMIT_MVP_KEY.length<=512;
 function directEdgeIdentity(r){
  // Same-zone x-real-ip can change and cross-zone Worker requests share a fixed IP.
@@ -91,6 +91,7 @@ function federationShape(path,b){
  // remain in each original authenticated handler.
  if(path==='/federation/message'&&(!validId(b.messageId)||typeof b.text!=='string'||!b.text.length||b.text.length>23000))return err('Неверное сообщение',403);
  if(path==='/federation/call'&&!validCall(b))return err('Неверный звонок',403);
+ if(path==='/federation/screen-share-signal'&&!validScreenCall(b))return err('Неверный показ экрана',403);
  if(path==='/federation/read'&&(!Array.isArray(b.receipts)||!b.receipts.length||b.receipts.length>100))return err('Неверные подтверждения прочтения',403);
  if((['/federation/media-start','/federation/media-finish','/federation/media-forward-start','/federation/media-forward-finish'].includes(path))&&!validId(b.messageId))return err('Неверное вложение');
  if(['/federation/media-start','/federation/media-forward-start'].includes(path)&&!mediaMeta(b))return err('Неверный файл или размер (до 4 МБ)');
@@ -1203,6 +1204,28 @@ async function reportCallHistory(db,b){
  return json({ok:true});
 }
 const validCall=b=>validId(b.callId)&&['audio','video'].includes(b.mode)&&['offer','answer','hangup'].includes(b.kind)&&(b.kind==='hangup'?b.sdp==='':typeof b.sdp==='string'&&b.sdp.startsWith('v=0')&&b.sdp.length<=16000);
+// Screen sharing is a separate, one-way, video-only wire protocol. Never
+// reinterpret a screen event as a call; legacy clients don't poll this queue.
+function screenShareSdp(kind,sdp){
+ if(typeof sdp!=='string'||!sdp.startsWith('v=0')||sdp.length>16000)return false;
+ const lines=sdp.split(/\r?\n/),media=lines.map((l,i)=>l.startsWith('m=')?i:-1).filter(i=>i>=0);
+ if(media.length!==1||!/^m=video [1-9]\d* (?:UDP\/TLS\/RTP\/SAVPF|TCP\/TLS\/RTP\/SAVPF) [0-9 ]+$/.test(lines[media[0]]))return false;
+ const directions=lines.filter(l=>/^a=(?:sendonly|recvonly|sendrecv|inactive)$/.test(l));
+ return directions.length===1&&directions[0]===(kind==='offer'?'a=sendonly':'a=recvonly')&&lines.slice(media[0]+1).includes(directions[0]);
+}
+const validScreenCall=b=>validId(b.callId)&&b.mode==='screen'&&['offer','answer','hangup'].includes(b.kind)&&(b.kind==='hangup'?b.sdp==='':screenShareSdp(b.kind,b.sdp));
+async function screenShareReady(db){
+ try{const r=await first(db,"SELECT count(*) n FROM sqlite_master WHERE type='table' AND name IN('screen_share_events','screen_share_markers')");return r?.n===2;}catch{return false;}
+}
+async function screenSharePeer(db,c,origin){
+ if(!c?.peer||c.archived||!await screenShareReady(db))return false;
+ try{const result=await remote(c.peer,'/federation/screen-share-capability',c.secret,{id:c.id,from:origin});return result?.screenShare===1;}catch{return false;}
+}
+async function screenShareCapability(db,origin,b){
+ if(!validId(b.contact))return err('Неверный контакт');
+ const c=await first(db,'SELECT * FROM contacts WHERE id=?',b.contact);
+ return await screenSharePeer(db,c,origin)?json({screenShare:1}):err('Показ экрана у собеседника недоступен',409);
+}
 async function expireCallEvents(db,now=Date.now()){await db.batch([db.prepare('DELETE FROM call_events WHERE created<?').bind(now-90000),db.prepare('DELETE FROM call_event_markers WHERE created<?').bind(now-90000)]);}
 async function receiveCall(db,c,peer,b){
  if(c.peer!==peer||!validCall(b))return err('Неверный звонок',403);
@@ -1232,6 +1255,35 @@ async function receiveCall(db,c,peer,b){
  if(await first(db,"SELECT call_id FROM call_event_markers WHERE contact=? AND call_id=? AND kind='hangup'",c.id,b.callId))return err('Звонок уже завершён',409);
  return err('Слишком много запросов звонка',429);
 }
+async function expireScreenShareEvents(db,now=Date.now()){if(await screenShareReady(db))await db.batch([db.prepare('DELETE FROM screen_share_events WHERE created<?').bind(now-90000),db.prepare('DELETE FROM screen_share_markers WHERE created<?').bind(now-90000)]);}
+async function receiveScreenCall(db,c,peer,b){
+ if(c.peer!==peer||!validScreenCall(b)||!await screenShareReady(db))return err('Неверный звонок',403);
+ const now=Date.now();await expireScreenShareEvents(db,now);
+ if(b.kind!=='hangup'&&await first(db,"SELECT call_id FROM screen_share_markers WHERE contact=? AND call_id=? AND kind='hangup'",c.id,b.callId))return err('Звонок уже завершён',409);
+ const marker=await first(db,'SELECT mode FROM screen_share_markers WHERE contact=? AND call_id=? AND kind=?',c.id,b.callId,b.kind);
+ if(marker)return marker.mode===b.mode?json({ok:true}):err('Конфликт события звонка',409);
+ const existing=await first(db,'SELECT mode,sdp FROM screen_share_events WHERE contact=? AND call_id=? AND kind=?',c.id,b.callId,b.kind);
+ if(existing)return existing.mode===b.mode&&existing.sdp===b.sdp?json({ok:true}):err('Конфликт события звонка',409);
+ if(b.kind==='hangup'){
+  // Hangup is not subject to the ordinary pending-event cap. The terminal
+  // marker and removal of obsolete SDP are atomic; markers contain no SDP.
+  const results=await db.batch([
+   db.prepare("INSERT OR IGNORE INTO screen_share_events(contact,call_id,kind,mode,sdp,created) SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM screen_share_events WHERE contact=?)+(SELECT count(*) FROM screen_share_markers WHERE contact=?)<120 OR EXISTS(SELECT 1 FROM screen_share_events WHERE contact=? AND call_id=?) OR EXISTS(SELECT 1 FROM screen_share_markers WHERE contact=? AND call_id=?)").bind(c.id,b.callId,b.kind,b.mode,'',now,c.id,c.id,c.id,b.callId,c.id,b.callId),
+   db.prepare("INSERT OR IGNORE INTO screen_share_markers(contact,call_id,kind,mode,created) SELECT contact,call_id,kind,mode,created FROM screen_share_events WHERE contact=? AND call_id=? AND kind='hangup'").bind(c.id,b.callId),
+   db.prepare("DELETE FROM screen_share_events WHERE contact=? AND call_id=? AND kind<>'hangup' AND EXISTS(SELECT 1 FROM screen_share_markers h WHERE h.contact=? AND h.call_id=? AND h.kind='hangup')").bind(c.id,b.callId,c.id,b.callId)
+  ]);
+  if(!(results[0].meta?.changes??results[0].changes)&&!await first(db,"SELECT call_id FROM screen_share_markers WHERE contact=? AND call_id=? AND kind='hangup'",c.id,b.callId))return err('Слишком много запросов звонка',429);
+  return json({ok:true});
+ }
+ const inserted=await run(db,"INSERT OR IGNORE INTO screen_share_events(contact,call_id,kind,mode,sdp,created) SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM screen_share_markers WHERE contact=? AND call_id=? AND kind IN(?,'hangup')) AND (SELECT count(*) FROM screen_share_events WHERE contact=?)<30 AND (SELECT count(*) FROM screen_share_events WHERE contact=?)+(SELECT count(*) FROM screen_share_markers WHERE contact=?)<120",c.id,b.callId,b.kind,b.mode,b.sdp,now,c.id,b.callId,b.kind,c.id,c.id,c.id);
+ if(inserted.meta?.changes??inserted.changes){return json({ok:true});}
+ const duplicate=await first(db,'SELECT mode,sdp FROM screen_share_events WHERE contact=? AND call_id=? AND kind=?',c.id,b.callId,b.kind);
+ if(duplicate)return duplicate.mode===b.mode&&duplicate.sdp===b.sdp?json({ok:true}):err('Конфликт события звонка',409);
+ const acked=await first(db,'SELECT mode FROM screen_share_markers WHERE contact=? AND call_id=? AND kind=?',c.id,b.callId,b.kind);
+ if(acked)return acked.mode===b.mode?json({ok:true}):err('Конфликт события звонка',409);
+ if(await first(db,"SELECT call_id FROM screen_share_markers WHERE contact=? AND call_id=? AND kind='hangup'",c.id,b.callId))return err('Звонок уже завершён',409);
+ return err('Слишком много запросов звонка',429);
+}
 async function sendCall(db,origin,b){
  if(!validId(b.contact)||!validCall(b))return json({error:'Неверный сигнал звонка',call_code:'SIGNAL-PAYLOAD'},400);
  const c=await first(db,'SELECT * FROM contacts WHERE id=?',b.contact);if(!c?.peer||c.archived)return json({error:'Контакт не подключён',call_code:'SIGNAL-CONTACT'},404);
@@ -1243,6 +1295,25 @@ async function sendCall(db,origin,b){
   const code=e.message?.includes('(404)')?'SIGNAL-OLD':e.message?.includes('(403)')?'SIGNAL-AUTH':e.message?.includes('(409)')?'SIGNAL-CLOSED':e.message?.includes('(429)')?'SIGNAL-BUSY':'SIGNAL-NETWORK';
   return json({error:'Сигнал звонка не принят сервером собеседника',call_code:code},502);
  }
+}
+async function sendScreenCall(db,origin,b){
+ if(!validId(b.contact)||!validScreenCall(b))return json({error:'Неверный показ экрана',call_code:'SIGNAL-PAYLOAD'},400);
+ const c=await first(db,'SELECT * FROM contacts WHERE id=?',b.contact);
+ if(!c?.peer||c.archived)return json({error:'Контакт не подключён',call_code:'SIGNAL-CONTACT'},404);
+ if(!await screenShareReady(db)||b.kind==='offer'&&!await screenSharePeer(db,c,origin))return json({error:'Показ экрана недоступен',call_code:'SIGNAL-OLD'},409);
+ try{await remote(c.peer,'/federation/screen-share-signal',c.secret,{id:c.id,from:origin,callId:b.callId,mode:'screen',kind:b.kind,sdp:b.sdp});return json({ok:true});}
+ catch(e){
+  const code=e.message?.includes('(404)')?'SIGNAL-OLD':e.message?.includes('(403)')?'SIGNAL-AUTH':e.message?.includes('(409)')?'SIGNAL-CLOSED':e.message?.includes('(429)')?'SIGNAL-BUSY':'SIGNAL-NETWORK';
+  return json({error:'Сигнал показа экрана не принят',call_code:code},502);
+ }
+}
+async function screenShareEvents(db){
+ if(!await screenShareReady(db))return [];
+ return rows(db,"SELECT contact,call_id AS callId,kind,mode,sdp,created FROM screen_share_events e WHERE created>? AND NOT EXISTS(SELECT 1 FROM contacts WHERE id=e.contact AND archived=1) AND (kind='hangup' OR NOT EXISTS(SELECT 1 FROM screen_share_markers m WHERE m.contact=e.contact AND m.call_id=e.call_id AND m.kind IN(e.kind,'hangup') AND m.created>?)) ORDER BY created,rowid LIMIT 40",Date.now()-90000,Date.now()-90000);
+}
+async function screenShareAck(db,b){
+ if(!validId(b.contact)||!validId(b.callId)||!['offer','answer','hangup'].includes(b.kind)||!await screenShareReady(db))return err('Неверное событие');
+ await db.batch([db.prepare('INSERT OR IGNORE INTO screen_share_markers(contact,call_id,kind,mode,created) SELECT contact,call_id,kind,mode,created FROM screen_share_events WHERE contact=? AND call_id=? AND kind=?').bind(b.contact,b.callId,b.kind),db.prepare('DELETE FROM screen_share_events WHERE contact=? AND call_id=? AND kind=?').bind(b.contact,b.callId,b.kind)]);return json({ok:true});
 }
 async function callEvents(db){return rows(db,"SELECT contact,call_id AS callId,kind,mode,sdp,created FROM call_events e WHERE created>? AND NOT EXISTS(SELECT 1 FROM contacts WHERE id=e.contact AND archived=1) AND (kind='hangup' OR NOT EXISTS(SELECT 1 FROM call_event_markers m WHERE m.contact=e.contact AND m.call_id=e.call_id AND m.kind IN(e.kind,'hangup') AND m.created>?)) ORDER BY created,rowid LIMIT 40",Date.now()-90000,Date.now()-90000);}
 async function callUsage(db,b){
@@ -1438,6 +1509,8 @@ async function federation(r,env,url,ctx){const db=env.DB;let b;try{b=await paylo
  if(url.pathname==='/federation/reconnect')return await acceptRepairInvite(db,url.origin,c,peer,b);
  if(c.archived)return err('Это архивное подключение',409);
  if(url.pathname==='/federation/call')return await receiveCall(db,c,peer,b);
+ if(url.pathname==='/federation/screen-share-capability')return c.peer===peer&&await screenShareReady(db)?json({screenShare:1}):err('Показ экрана недоступен',409);
+ if(url.pathname==='/federation/screen-share-signal')return await receiveScreenCall(db,c,peer,b);
  if(url.pathname==='/federation/accept')return await acceptInvite(db,c,peer,b);
  if(url.pathname==='/federation/profile'){if(c.peer!==peer||!validProfile(b.profile))return err('Нет доступа или неверный профиль',403);await rememberPeerProfile(db,c.id,b.profile);return json({profile:await ownProfile(db)});}
  if(url.pathname==='/federation/e2ee-key'){if(c.peer!==peer||!await checkedE2eePublic(b.publicKey))return err('Некорректный ключ',403);await rememberE2eeRemote(db,c.id,b.publicKey);const st=await e2eeState(db,c.id);return json({publicKey:st.local_public});}
@@ -2318,7 +2391,7 @@ async function gmTick(db,origin){
  if(due)await gmAttempt(db,origin,due.group_id);
 }
 
-export default {async scheduled(_event,env,ctx){if(Number.isFinite(_event?.scheduledTime)&&Math.floor(_event.scheduledTime/60000)%1440===0)ctx.waitUntil(pruneCallHistoryDeleted(env.DB,_event.scheduledTime).catch(()=>{}));if(receiverEnabled(env)&&Number.isFinite(_event?.scheduledTime)&&Math.floor(_event.scheduledTime/60000)%1440===0)ctx.waitUntil(pruneReceiverEvents(env.DB,_event.scheduledTime).catch(()=>{}));const profile=await first(env.DB,'SELECT origin FROM settings WHERE id=1');if(profile?.origin)ctx.waitUntil(Promise.allSettled([retryPending(env.DB,profile.origin,true,gmEnabled(env)).then(()=>gmEnabled(env)?gmTick(env.DB,profile.origin):undefined),syncProfiles(env.DB,profile.origin),flushReadReceipts(env.DB,profile.origin),expireCallEvents(env.DB),pruneCallHistory(env.DB)]));},async fetch(r,env,ctx){const url=new URL(r.url),p=url.pathname,db=env.DB;try{
+export default {async scheduled(_event,env,ctx){ctx.waitUntil(expireScreenShareEvents(env.DB).catch(()=>{}));if(Number.isFinite(_event?.scheduledTime)&&Math.floor(_event.scheduledTime/60000)%1440===0)ctx.waitUntil(pruneCallHistoryDeleted(env.DB,_event.scheduledTime).catch(()=>{}));if(receiverEnabled(env)&&Number.isFinite(_event?.scheduledTime)&&Math.floor(_event.scheduledTime/60000)%1440===0)ctx.waitUntil(pruneReceiverEvents(env.DB,_event.scheduledTime).catch(()=>{}));const profile=await first(env.DB,'SELECT origin FROM settings WHERE id=1');if(profile?.origin)ctx.waitUntil(Promise.allSettled([retryPending(env.DB,profile.origin,true,gmEnabled(env)).then(()=>gmEnabled(env)?gmTick(env.DB,profile.origin):undefined),syncProfiles(env.DB,profile.origin),flushReadReceipts(env.DB,profile.origin),expireCallEvents(env.DB),pruneCallHistory(env.DB)]));},async fetch(r,env,ctx){const url=new URL(r.url),p=url.pathname,db=env.DB;try{
  if(p.startsWith('/ingress/telegram/'))return await telegramReceiverIngress(r,env,url,json,ctx);
  if(p.startsWith('/ingress/'))return await receiverIngress(r,env,url,json);
  if(p==='/qr-lib.js'&&r.method==='GET')return new Response(qrCodeModule,{headers:{...baseHeaders,'Content-Type':'application/javascript; charset=utf-8'}});
@@ -2351,7 +2424,7 @@ export default {async scheduled(_event,env,ctx){if(Number.isFinite(_event?.sched
   }catch{return err('Версия синхронизации недоступна',503);}
  }
  if(r.method==='GET'&&p==='/api/call-history')return await getCallHistory(db);
- if(r.method==='GET'&&p==='/api/call-events')return json({events:await callEvents(db)});
+ if(r.method==='GET'&&p==='/api/call-events')return json({events:await callEvents(db),...(url.searchParams.get('screen')==='1'?{screenEvents:await screenShareEvents(db)}:{})});
  if(r.method==='GET'&&p==='/api/call-usage'){const month=callMonth();return json({month,contacts:await rows(db,'SELECT contact,SUM(bytes) AS bytes FROM call_usage WHERE month=? GROUP BY contact',month)});}
  if(r.method==='GET'&&p==='/api/chat-storage')return json(await chatStorage(db));
  if(r.method==='GET'&&p==='/api/state'){const profile=await first(db,'SELECT name,profile_version,profile_details,avatar IS NOT NULL AS avatar_present FROM settings WHERE id=1');const contacts=await rows(db,"SELECT c.id,c.peer,c.name,c.created,c.archived,c.history_revision,c.profile_version,c.profile_details,c.avatar IS NOT NULL AS avatar_present,(SELECT m.created FROM messages m WHERE m.contact=c.id ORDER BY m.created DESC LIMIT 1) AS last_message_at,COALESCE(n.unread,0) AS unread,COALESCE(e.secure,0) AS e2ee_secure,e.local_public AS e2ee_local,e.remote_public AS e2ee_remote,CASE WHEN e.secure=1 AND e.local_public=e.confirmed_local AND e.remote_public=e.confirmed_remote THEN 1 ELSE 0 END AS e2ee_local_confirmed FROM contacts c LEFT JOIN (SELECT contact,count(*) AS unread FROM messages WHERE direction='in' AND read_at IS NULL GROUP BY contact) n ON n.contact=c.id LEFT JOIN e2ee_keys e ON e.contact=c.id ORDER BY c.created DESC");return json({...(receiverEnabled(env)?{receiver_enabled:true}:{}),name:profile?.name||null,profile_version:profile?.profile_version??0,avatar_present:profile?.avatar_present??0,details:readProfileDetails(profile?.profile_details),agent_checks:await agentCheckRows(db),contacts:contacts.map(({profile_details,...c})=>({...c,details:readProfileDetails(profile_details)}))});}
@@ -2365,7 +2438,10 @@ export default {async scheduled(_event,env,ctx){if(Number.isFinite(_event?.sched
  if(r.method==='GET'&&p==='/api/search'){const q=(url.searchParams.get('q')||'').trim(),contact=url.searchParams.get('contact');if(q.length>120)return err('Запрос до 120 символов');if(contact!==null&&!validId(contact))return err('Неверный контакт');if(contact!==null&&await mediaMustStayBlocked(db,contact))return err('Поиск защищённого чата выполняется только на устройстве',403);const query=searchQuery(q);if(!query)return json({results:[]});const sql="SELECT m.contact,m.id,m.direction,m.body,m.created,c.name FROM message_search JOIN messages m ON m.rowid=message_search.rowid JOIN contacts c ON c.id=m.contact WHERE message_search MATCH ? AND instr(m.body,'SVYAZ_GROUP_INVITE1:')=0 AND substr(m.body,1,12)<>'SVYAZ_E2EE1:' AND NOT EXISTS(SELECT 1 FROM e2ee_keys e WHERE e.contact=m.contact AND e.secure=1)"+(contact!==null?" AND m.contact=?":"")+" ORDER BY m.created DESC,m.id DESC LIMIT 100";const found=await rows(db,sql,...(contact!==null?[query,contact]:[query]));return json({results:found});}
  if(r.method==='GET'&&p==='/api/messages'){const c=url.searchParams.get('contact');if(!validId(c))return err('Неверный контакт');const before=Number(url.searchParams.get('before'))||Number.MAX_SAFE_INTEGER,beforeId=url.searchParams.get('beforeId');const requestedLimit=Number(url.searchParams.get('limit')||200),limit=Number.isSafeInteger(requestedLimit)&&requestedLimit>=1&&requestedLimit<=200?requestedLimit:200;if(beforeId!==null&&!validId(beforeId))return err('Неверный курсор');const messages=beforeId===null?await rows(db,'SELECT m.*,a.name AS media_name,a.mime AS media_mime,a.size AS media_size,a.digest AS media_digest FROM messages m LEFT JOIN media_items a ON a.contact=m.contact AND a.id=m.id AND a.complete=1 WHERE m.contact=? AND m.created<? ORDER BY m.created DESC,m.id DESC LIMIT ?',c,before,limit):await rows(db,'SELECT m.*,a.name AS media_name,a.mime AS media_mime,a.size AS media_size,a.digest AS media_digest FROM messages m LEFT JOIN media_items a ON a.contact=m.contact AND a.id=m.id AND a.complete=1 WHERE m.contact=? AND (m.created<? OR (m.created=? AND m.id<?)) ORDER BY m.created DESC,m.id DESC LIMIT ?',c,before,before,beforeId,limit);return json({messages:messages.reverse().map(({id,direction,body,created,delivered,read_at,peer_read_at,local_edited_at,retry_after,media_name,media_mime,media_size,media_digest})=>({id,direction,body,created,delivered,read_at,peer_read_at,...(direction==='out'&&gmDirectMarker(body)?{directInviteStatus:delivered?'sent':retry_after===Number.MAX_SAFE_INTEGER?'closed':'queued'}:{}),...(direction==='out'&&!delivered&&retry_after===FORWARD_PAUSED&&!gmDirectMarker(body)&&media_name===null?{forwardPaused:true}:{}),...(local_edited_at!==undefined?{local_edited_at}:{}),...(media_name===null?{}:{media:{name:media_name,mime:media_mime,size:media_size,digest:media_digest}})})),more:messages.length===limit});}
  if(r.method!=='POST')return err('Метод не поддерживается',405);const b=await payload(r);
- if((['/api/send','/api/call-send','/api/call-usage','/api/call-ack','/api/e2ee-announce','/api/e2ee-confirm','/api/e2ee-legacy','/api/chat-cleanup','/api/gpt','/api/agent'].includes(p)||p.startsWith('/api/media-'))&&validId(b.contact)&&await first(db,'SELECT id FROM contacts WHERE id=? AND archived=1',b.contact))return err('Это архивное подключение',409);if(p==='/api/call-send')return await sendCall(db,url.origin,b);
+ if((['/api/send','/api/call-send','/api/screen-share-send','/api/screen-share-capability','/api/screen-share-ack','/api/call-usage','/api/call-ack','/api/e2ee-announce','/api/e2ee-confirm','/api/e2ee-legacy','/api/chat-cleanup','/api/gpt','/api/agent'].includes(p)||p.startsWith('/api/media-'))&&validId(b.contact)&&await first(db,'SELECT id FROM contacts WHERE id=? AND archived=1',b.contact))return err('Это архивное подключение',409);if(p==='/api/call-send')return await sendCall(db,url.origin,b);
+ if(p==='/api/screen-share-capability')return await screenShareCapability(db,url.origin,b);
+ if(p==='/api/screen-share-send')return await sendScreenCall(db,url.origin,b);
+ if(p==='/api/screen-share-ack')return await screenShareAck(db,b);
  if(p==='/api/contact-agent-check')return await agentCheckOwnerSave(db,b);
  if(p==='/api/call-history-report')return await reportCallHistory(db,b);
  if(p==='/api/call-history-delete')return await deleteCallHistoryEntry(db,b);

@@ -95,8 +95,8 @@ test('actual client call loop: hidden with active call polls and acknowledges; h
  let hidden=true,calls=[],events=[],refreshes=0;
  const cid='a'.repeat(32),other='b'.repeat(32),unknown='c'.repeat(32),fresh='d'.repeat(32),active='e'.repeat(32);
  const code="let key='owner',me='me',syncTransition=false,syncSession=0,callEpoch=0,callPolling=false,currentCall=null,callPollTimer=null;const contacts=[{id:'"+cid+"',peer:'p'}],seenCallEvents=new Set();const refresh=()=>{rerender();},refreshCallUsage=()=>{},callMarker=(c,i)=>c+':'+i,isTerminal=()=>false;"+source+";return {pollCalls,setCall:v=>currentCall=v};";
- const c=new Function('document','callRequest','rerender','setTimeout','clearTimeout',code)({get hidden(){return hidden;}},async(path,b)=>{calls.push([path,b]);return path==='call-events'?{events}:{};},()=>refreshes++,()=>1,()=>{});
+ const c=new Function('document','callRequest','rerender','setTimeout','clearTimeout',code)({get hidden(){return hidden;}},async(path,b)=>{calls.push([path,b]);return path==='call-events?screen=1'?{events}:{};},()=>refreshes++,()=>1,()=>{});
  await c.pollCalls();assert.equal(calls.length,0);
- c.setCall({contact:cid,callId:active});events=[{contact:cid,callId:other,kind:'answer',mode:'audio',sdp:'v=0',created:Date.now()}];await c.pollCalls();assert.deepEqual(calls.map(x=>x[0]),['call-events','call-ack']);
- calls=[];hidden=false;c.setCall(null);events=[{contact:unknown,callId:fresh,kind:'offer',mode:'audio',sdp:'v=0',created:Date.now()}];await c.pollCalls();assert.deepEqual(calls.map(x=>x[0]),['call-events']);assert.equal(refreshes,1);
+ c.setCall({contact:cid,callId:active});events=[{contact:cid,callId:other,kind:'answer',mode:'audio',sdp:'v=0',created:Date.now()}];await c.pollCalls();assert.deepEqual(calls.map(x=>x[0]),['call-events?screen=1','call-ack']);
+ calls=[];hidden=false;c.setCall(null);events=[{contact:unknown,callId:fresh,kind:'offer',mode:'audio',sdp:'v=0',created:Date.now()}];await c.pollCalls();assert.deepEqual(calls.map(x=>x[0]),['call-events?screen=1']);assert.equal(refreshes,1);
 });

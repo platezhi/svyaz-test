@@ -212,8 +212,8 @@ test('grouped settings open even on style refresh failure and preserve every act
  let screen,action='';
  const btn=(text,fn,cls)=>({...node('button',text,cls),onclick:fn});
  const modal=(title,...children)=>{screen={title,children};};
- const fn=new Function('document','node','btn','modal','getTheme','$','showProfile','showAgentList','showNotifications','showThemeSettings','showAbout','checkUpdates','linkBox','location','key','CLIENT_VERSION','ensureCurrentStyles','showStorageSettings','fetch',app.slice(start,end)+'\nreturn showSettings;');
- const show=fn(document,node,btn,modal,()=> 'dark',()=>({classList:{contains:()=>true}}),()=>action='profile',()=>action='ai',()=>action='notifications',()=>action='theme',()=>action='about',()=>action='update',()=>[node('p','private')],{origin:'https://example'},'test-secret','1.9.0',async()=>false,()=>action='storage',async()=>({ok:true,json:async()=>({version:'1.9.0',notes:['synthetic']})}));
+ const fn=new Function('document','node','btn','modal','getTheme','$','showProfile','showAgentList','showNotifications','showThemeSettings','showAbout','checkUpdates','linkBox','location','key','CLIENT_VERSION','ensureCurrentStyles','showStorageSettings','fetch','callEpoch','syncSession',app.slice(start,end)+'\nreturn showSettings;');
+ const show=fn(document,node,btn,modal,()=> 'dark',()=>({classList:{contains:()=>true}}),()=>action='profile',()=>action='ai',()=>action='notifications',()=>action='theme',()=>action='about',()=>action='update',()=>[node('p','private')],{origin:'https://example'},'test-secret','1.9.0',async()=>false,()=>action='storage',async()=>({ok:true,json:async()=>({version:'1.9.0',notes:['synthetic']})}),0,0);
  await show();assert.equal(screen.title,'Настройки');assert.deepEqual(screen.children.map(g=>g.children.length),[1,3,2,2,5,1]);
  const rows=screen.children.flatMap(g=>g.children);
  assert.deepEqual(rows.map(r=>r.children[1].text),['Мой профиль','Мои ИИ','Моя личная ссылка','На главный экран','Уведомления','Оформление','Поделиться экраном','Видеоконференция','Память и очистка','Возможности','О версии','Как это работает','Проверить обновления','Выйти']);
@@ -222,7 +222,7 @@ test('grouped settings open even on style refresh failure and preserve every act
  assert.ok(rows.every(r=>r.children[0].children[0].tag==='svg'));
  assert.ok(!JSON.stringify(screen).includes('test-secret'));
  for(const [index,name] of [[0,'profile'],[1,'ai'],[4,'notifications'],[5,'theme'],[8,'storage'],[11,'about'],[12,'update']]){await rows[index].onclick();assert.equal(action,name);}
- await rows[6].onclick();assert.equal(screen.title,'Поделиться экраном');assert.equal(screen.children[0].children[0].text,'В разработке');await rows[7].onclick();assert.equal(screen.title,'Видеоконференция');assert.equal(screen.children[0].children[0].text,'В разработке');await rows[9].onclick();assert.equal(screen.title,'Возможности');assert.equal(screen.children[0].cls,'capabilities-page');await rows[10].onclick();assert.equal(screen.title,'О версии');rows[2].onclick();assert.equal(screen.title,'Личная ссылка');rows[3].onclick();assert.equal(screen.title,'Установить на телефон');
+ await rows[6].onclick();assert.equal(screen.title,'Поделиться экраном');assert.equal(screen.children[0].children[0].text,'Тестируется');await rows[7].onclick();assert.equal(screen.title,'Видеоконференция');assert.equal(screen.children[0].children[0].text,'В разработке');await rows[9].onclick();assert.equal(screen.title,'Возможности');assert.equal(screen.children[0].cls,'capabilities-page');await rows[10].onclick();assert.equal(screen.title,'О версии');rows[2].onclick();assert.equal(screen.title,'Личная ссылка');rows[3].onclick();assert.equal(screen.title,'Установить на телефон');
 });
 
 test('stylesheet marker, release and shell links match the actual client version',()=>{

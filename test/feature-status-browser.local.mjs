@@ -56,11 +56,11 @@ try{
    for(const label of [screen,conference]){
     const row=page.locator('.settings-row').filter({has:page.locator('.settings-label',{hasText:label})});await row.scrollIntoViewIfNeeded();
     const box=await row.boundingBox();assert.ok(box&&box.height>=44&&box.x>=0&&box.x+box.width<=width);
-    assert.equal(await row.locator('.settings-value').textContent(),status);
+    const expectedStatus=label===screen?(language==='ru'?'Тестируется':'In testing'):status;assert.equal(await row.locator('.settings-value').textContent(),expectedStatus);
     assert.ok(await row.locator('.settings-icon svg').first().isVisible());
     if(out&&language==='ru'&&label===screen)await page.screenshot({path:join(out,'feature-settings-'+width+'x'+height+'.png')});
     await row.click();assert.equal(await page.locator('#modal-title').textContent(),label);
-    const body=page.locator('#modal-body');assert.equal(await body.locator('.capability-planned').textContent(),status);
+    const body=page.locator('#modal-body');assert.equal(await body.locator('.capability-planned').textContent(),expectedStatus);
     assert.equal(await body.locator('button,input,form,a,video,audio').count(),0);
     assert.ok(await body.locator('p').count()>=2);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));

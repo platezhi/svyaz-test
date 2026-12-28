@@ -40,6 +40,6 @@ test('screen sharing and video conference are real localized read-only status sh
   assert.equal(actions,0);
  }
  const settings=app.slice(app.indexOf('function showSettings(){'),app.indexOf('void startSettingsClay();'));
- assert.match(settings,/settingsRow\(uiText\('Поделиться экраном'\),'screen-share','sky',\(\)=>showDevelopmentFeature\('screen'\),uiText\('В разработке'\)\)/);
+ assert.match(settings,/settingsRow\(uiText\('Поделиться экраном'\),'screen-share','sky',showScreenShare,uiText\('Тестируется'\)\)/);
  assert.match(settings,/settingsRow\(uiText\('Видеоконференция'\),'conference','purple',\(\)=>showDevelopmentFeature\('conference'\),uiText\('В разработке'\)\)/);
 });
