@@ -23,7 +23,7 @@ function harness(){
  const headerElements=Object.fromEntries(['chat-call-actions','chat-call-audio','chat-call-video'].map(i=>[i,{}]));
  const oscillators=[],gains=[];let sound=false,holdResume=false,resumeAudio=null;
  const audio={state:'running',currentTime:10,destination:{localAudioDestination:true},createOscillator(){const osc={frequency:{},connect(g){this.gain=g;},disconnect(){this.disconnected=true;},start(at){this.started=at;},stop(at){this.stops=(this.stops||[]).concat(at);}};oscillators.push(osc);return osc;},createGain(){const g={gain:{setValueAtTime(){},linearRampToValueAtTime(){}},connect(target){this.target=target;},disconnect(){this.disconnected=true;}};gains.push(g);return g;},resume(){if(holdResume)return new Promise(r=>resumeAudio=()=>{audio.state='running';r();});audio.state='running';return Promise.resolve();}};
- let historyClock=1000,refreshes=0,nextTimer=1,playBlocked=false,captureOverride=null,signalCode=null,gathering='complete',localSDP=SDP,pollEvents=[];
+ let historyClock=1000,refreshes=0,nextTimer=1,playBlocked=false,captureOverride=null,signalCode=null,signalOverride=null,gathering='complete',localSDP=SDP,pollEvents=[];
  const schedule=(fn,ms)=>{const id=nextTimer++;timers.set(id,{fn,ms});return id;},clear=id=>timers.delete(id);
  function element(tag,text,cl){
   const el={tag,textContent:text??'',cl,hidden:false,children:[],attributes:{},classList:{toggle(){}},playCalls:0,append(...x){this.children.push(...x);},prepend(x){this.children.unshift(x);},setAttribute(k,v){this.attributes[k]=v;},remove(){this.removed=true;},replaceWith(x){this.replacement=x;},listeners:{},addEventListener(n,fn){this.listeners[n]=fn;},getBoundingClientRect(){return {left:0,right:80,top:0,bottom:44};},showModal(){this.open=true;this.shownControls=this.children.find(x=>x.cl==='call-controls')?.children.map(x=>x.textContent);},close(){this.open=false;},pause(){this.paused=true;},play(){this.playCalls++;if(playBlocked&&this.cl==='call-remote')return Promise.reject(Object.assign(Error('synthetic 192.0.2.55 secret SDP'),{name:'NotAllowedError'}));return Promise.resolve();}};
@@ -41,10 +41,10 @@ function harness(){
   async getStats(){return new Map();}close(){this.closed=true;this.connectionState='closed';}
  }
  const navigator={mediaDevices:{getUserMedia:async constraints=>{captures.push(constraints);if(captureOverride)return captureOverride(constraints);const stream=new Stream([new Track('audio'),...(constraints.video?[new Track('video')]:[])]);localStreams.push(stream);return stream;}}};
- const fetch=async(path,init)=>{const data=init.body?JSON.parse(init.body):undefined;requests.push({path,data});if(path==='/api/call-send'&&signalCode)return Response.json({error:'raw SDP 192.0.2.55',call_code:signalCode},{status:502});if(path==='/api/call-events')return Response.json({events:pollEvents});return Response.json({ok:true});};
- const run=new Function('key','me','contacts','id','node','btn','document','window','navigator','RTCPeerConnection','MediaStream','fetch','setTimeout','clearTimeout','setInterval','clearInterval','toast','closeModal','contactProfileAvatar','refreshCallUsage','inlineRecord','syncTransition','syncSession','refresh','$','active','pref','audioContext',vars+unlock+'\n'+headerBlock+block+'\nreturn {startCall,incomingCall,processCallEvents,pollCalls,endCall,resetCalls,current:()=>currentCall,diagnostic:()=>lastCallDiagnostic,epoch:()=>callEpoch,limits:CALL_LIMITS,seen:seenCallEvents,setRecorder:v=>inlineRecord=v,setSyncTransition:v=>syncTransition=v,changeSyncSession:()=>++syncSession,addContact:c=>contacts.push(c),setActive:v=>active=v,updateChatCallActions,unlockSound,syncCallCue,stopCallCue,cue:()=>callCue};');
- const api=run('synthetic','Fixture',[contact],()=> 'f'.repeat(32),node,btn,document,window,navigator,PC,Stream,fetch,schedule,clear,schedule,clear,x=>toasts.push(x),()=>{},()=>element('avatar'),async()=>{},null,false,0,async()=>{refreshes++;},id=>headerElements[id],contact.id,k=>k==='sound'&&sound,audio);
- return {api,headerElements,timers,requests,toasts,pcs,captures,localStreams,document,elements,oscillators,gains,audio,setSound:v=>{sound=v;api.syncCallCue();},holdResume:v=>holdResume=v,resumeAudio:()=>resumeAudio?.(),advanceHistoryTime:ms=>historyClock+=ms,visibility:v=>{document.hidden=v;docListeners.visibilitychange?.();},refreshes:()=>refreshes,playBlocked:v=>playBlocked=v,captureOverride:v=>captureOverride=v,signalCode:v=>signalCode=v,gathering:v=>gathering=v,localSDP:v=>localSDP=v,pollEvents:v=>pollEvents=v,trigger(ms){const match=[...timers].find(([,v])=>v.ms===ms);assert.ok(match,'Timer missing: '+ms);timers.delete(match[0]);match[1].fn();},signals:()=>requests.filter(x=>x.path==='/api/call-send').map(x=>x.data)};
+ const fetch=async(path,init)=>{const data=init.body?JSON.parse(init.body):undefined;requests.push({path,data});if(path==='/api/call-send'&&signalOverride){const overridden=await signalOverride(data);if(overridden)return overridden;}if(path==='/api/call-send'&&signalCode)return Response.json({error:'raw SDP 192.0.2.55',call_code:signalCode},{status:502});if(path==='/api/call-events')return Response.json({events:pollEvents});return Response.json({ok:true});};
+ const run=new Function('key','me','contacts','id','node','btn','document','window','navigator','RTCPeerConnection','MediaStream','fetch','setTimeout','clearTimeout','setInterval','clearInterval','toast','closeModal','contactProfileAvatar','refreshCallUsage','inlineRecord','syncTransition','syncSession','refresh','$','active','pref','audioContext',vars+unlock+'\n'+headerBlock+block+'\nreturn {startCall,incomingCall,processCallEvents,pollCalls,endCall,resetCalls,current:()=>currentCall,diagnostic:()=>lastCallDiagnostic,epoch:()=>callEpoch,limits:CALL_LIMITS,seen:seenCallEvents,setRecorder:v=>inlineRecord=v,setSyncTransition:v=>syncTransition=v,changeSyncSession:()=>++syncSession,addContact:c=>contacts.push(c),replaceContact:c=>contacts.splice(0,1,c),setActive:v=>active=v,updateChatCallActions,unlockSound,syncCallCue,stopCallCue,cue:()=>callCue};');
+ const api=run('synthetic','Fixture',[{...contact}],()=> 'f'.repeat(32),node,btn,document,window,navigator,PC,Stream,fetch,schedule,clear,schedule,clear,x=>toasts.push(x),()=>{},()=>element('avatar'),async()=>{},null,false,0,async()=>{refreshes++;},id=>headerElements[id],contact.id,k=>k==='sound'&&sound,audio);
+ return {api,headerElements,timers,requests,toasts,pcs,captures,localStreams,document,elements,oscillators,gains,audio,setSound:v=>{sound=v;api.syncCallCue();},holdResume:v=>holdResume=v,resumeAudio:()=>resumeAudio?.(),advanceHistoryTime:ms=>historyClock+=ms,visibility:v=>{document.hidden=v;docListeners.visibilitychange?.();},refreshes:()=>refreshes,playBlocked:v=>playBlocked=v,captureOverride:v=>captureOverride=v,signalCode:v=>signalCode=v,signalOverride:v=>signalOverride=v,replaceContact:v=>api.replaceContact(v),gathering:v=>gathering=v,localSDP:v=>localSDP=v,pollEvents:v=>pollEvents=v,trigger(ms){const match=[...timers].find(([,v])=>v.ms===ms);assert.ok(match,'Timer missing: '+ms);timers.delete(match[0]);match[1].fn();},signals:()=>requests.filter(x=>x.path==='/api/call-send').map(x=>x.data)};
 }
 const process=(h,events)=>h.api.processCallEvents(events,'synthetic',h.api.epoch());
 
@@ -233,4 +233,88 @@ test('sound off, hidden, suspended autoplay, timeout, session reset and delayed 
  h.visibility(true);assert.equal(h.api.cue(),null);h.visibility(false);assert.equal(h.api.cue().kind,'incoming');h.setSound(false);assert.equal(h.api.cue(),null);h.setSound(true);assert.equal(h.api.cue().kind,'incoming');h.api.resetCalls();assert.equal(h.api.cue(),null);assert.ok(h.gains.every(g=>g.disconnected));
  await process(h,[ev('7'.repeat(32),'offer')]);const c=h.api.current();h.timers.get(c.timeout).fn();await tick();assert.equal(h.api.cue(),null);
  h.audio.state='suspended';await process(h,[ev('8'.repeat(32),'offer')]);h.api.unlockSound();await h.api.current().hang.onclick();const count=h.oscillators.length;h.resumeAudio();await tick();assert.equal(h.oscillators.length,count);assert.equal(h.api.cue(),null);
+});
+
+test('terminal signal retries bounded same call after transient failure, never reopens capture',async()=>{
+ const h=harness();let failures=2;
+ h.signalOverride(data=>data.kind==='hangup'&&failures-->0?Response.json({call_code:'SIGNAL-NETWORK'},{status:502}):null);
+ await h.api.startCall(contact,'audio');const c=h.api.current(),pc=c.pc;
+ await h.api.endCall(c,true);assert.equal(h.api.current(),null);assert.equal(pc.closed,true);assert.ok(h.localStreams[0].getTracks().every(t=>t.stopped));
+ await tick();assert.equal(h.signals().filter(s=>s.kind==='hangup').length,1);h.trigger(1500);await tick();
+ assert.equal(h.signals().filter(s=>s.kind==='hangup').length,2);h.trigger(4500);await tick();
+ const hangs=h.signals().filter(s=>s.kind==='hangup');assert.equal(hangs.length,3);assert.deepEqual(hangs,[hangs[0],hangs[0],hangs[0]]);
+ assert.equal(h.captures.length,1);assert.equal(h.signals().filter(s=>s.kind==='offer').length,1);assert.equal(h.api.current(),null);
+});
+
+const networkHangup=data=>data.kind==='hangup'?Response.json({call_code:'SIGNAL-NETWORK'},{status:502}):null;
+
+test('terminal retries stop after three failures and never retry auth/legacy errors',async()=>{
+ const h=harness();h.signalOverride(networkHangup);await h.api.startCall(contact,'audio');await h.api.endCall(h.api.current(),true);await tick();
+ h.trigger(1500);await tick();h.trigger(4500);await tick();
+ assert.equal(h.signals().filter(s=>s.kind==='hangup').length,3);assert.equal([...h.timers.values()].some(t=>[1500,4500].includes(t.ms)),false);
+ for(const code of ['SIGNAL-AUTH','SIGNAL-OLD','SIGNAL-CLOSED','SIGNAL-CONTACT','SIGNAL-PAYLOAD']){
+  const x=harness();x.signalOverride(data=>data.kind==='hangup'?Response.json({call_code:code},{status:502}):null);
+  await x.api.startCall(contact,'audio');await x.api.endCall(x.api.current(),true);await tick();
+  assert.equal(x.signals().filter(s=>s.kind==='hangup').length,1);assert.equal([...x.timers.values()].some(t=>[1500,4500].includes(t.ms)),false);
+ }
+});
+
+test('decline transient failure retries once without capturing, same call id and exact payload',async()=>{
+ const h=harness();let fails=1;h.signalOverride(data=>data.kind==='hangup'&&fails-->0?networkHangup(data):null);
+ await process(h,[ev('a'.repeat(32),'offer','video')]);const c=h.api.current();await c.hang.onclick();await tick();
+ assert.equal(h.api.current(),null);assert.equal(c.dialog.open,false);assert.equal(h.captures.length,0);
+ h.trigger(1500);await tick();const hangs=h.signals().filter(s=>s.kind==='hangup');
+ assert.equal(hangs.length,2);assert.deepEqual(hangs[0],hangs[1]);assert.equal(hangs[0].callId,c.callId);assert.equal(hangs[0].mode,'video');assert.equal(h.captures.length,0);
+ await process(h,[ev(c.callId,'offer','video')]);assert.equal(h.api.current(),null);
+});
+
+test('queued terminal retry never crosses session, archived/replaced contact or new call generation',async()=>{
+ for(const scenario of ['reset','sync','archive','peer','remove','new-call']){
+  const h=harness();h.signalOverride(networkHangup);await h.api.startCall(contact,'audio');await h.api.endCall(h.api.current(),true);await tick();
+  const timer=[...h.timers.values()].find(t=>t.ms===1500);assert.ok(timer,scenario);
+  if(scenario==='reset')h.api.resetCalls();
+  if(scenario==='sync')h.api.changeSyncSession();
+  if(scenario==='archive')h.replaceContact({...contact,archived:true});
+  if(scenario==='peer')h.replaceContact({...contact,peer:'https://replacement.synthetic.workers.dev'});
+  if(scenario==='remove')h.replaceContact({id:'0'.repeat(32),peer:contact.peer});
+  if(scenario==='new-call')await h.api.startCall(contact,'audio');
+  timer.fn();await tick();assert.equal(h.signals().filter(s=>s.kind==='hangup').length,1,scenario);
+ }
+});
+
+test('late offer response reasserts at most one terminal signal, no new offer or capture',async()=>{
+ const h=harness();let finishOffer,finishHangup;
+ h.signalOverride(data=>data.kind==='offer'?new Promise(r=>finishOffer=r):data.kind==='hangup'&&!finishHangup?new Promise(r=>finishHangup=r):null);
+ const outgoing=h.api.startCall(contact,'audio');await tick();const c=h.api.current();assert.ok(finishOffer);
+ await h.api.endCall(c,true);await tick();assert.ok(finishHangup);finishOffer(null);await outgoing;
+ assert.equal(h.signals().filter(s=>s.kind==='hangup').length,1,'coalesce pending hangup');
+ finishHangup(null);await tick();assert.equal(h.signals().filter(s=>s.kind==='hangup').length,2,'legacy reassert after late offer');
+ assert.equal(h.signals().filter(s=>s.kind==='offer').length,1);assert.equal(h.captures.length,1);assert.equal(h.api.current(),null);
+});
+
+test('generic HTTP denial including non-JSON is definitive for terminal retry, never replay stale auth',async()=>{
+ for(const status of [400,401,403,404,408,409,422,429,501,505,511]){
+  for(const body of ['json','html']){
+   const h=harness();h.signalOverride(data=>data.kind==='hangup'?(body==='json'?Response.json({error:'generic worker error'},{status}):new Response('<html>denial</html>',{status})):null);
+   await h.api.startCall(contact,'audio');await h.api.endCall(h.api.current(),true);await tick();
+   assert.equal(h.signals().filter(s=>s.kind==='hangup').length,1,status+' '+body);
+   assert.equal([...h.timers.values()].some(t=>[1500,4500].includes(t.ms)),false,status+' '+body);
+  }
+ }
+ // Even a misleading call_code must not defeat the definitive HTTP status.
+ const h=harness();h.signalOverride(data=>data.kind==='hangup'?Response.json({call_code:'SIGNAL-NETWORK'},{status:401}):null);
+ await h.api.startCall(contact,'audio');await h.api.endCall(h.api.current(),true);await tick();
+ assert.equal([...h.timers.values()].some(t=>[1500,4500].includes(t.ms)),false);
+});
+
+test('network rejection and transient gateway HTTP failures still retry identical terminal signal',async()=>{
+ for(const kind of ['network',502,503,504]){
+  const h=harness();let first=true;h.signalOverride(data=>{
+   if(data.kind!=='hangup'||!first)return null;first=false;
+   if(kind==='network')throw new TypeError('synthetic fetch rejection');
+   return new Response('<html>temporary gateway failure</html>',{status:kind});
+  });
+  await h.api.startCall(contact,'audio');await h.api.endCall(h.api.current(),true);await tick();h.trigger(1500);await tick();
+  const hangs=h.signals().filter(s=>s.kind==='hangup');assert.equal(hangs.length,2);assert.deepEqual(hangs[0],hangs[1]);assert.equal([...h.timers.values()].some(t=>[1500,4500].includes(t.ms)),false);
+ }
 });

@@ -89,3 +89,39 @@ test('1.9.8 existing migration 0022 then late reserved 0018 preserves history, p
  const next=await ok(await call(n,'/api/sync'));assert.ok(next.revision>after.revision);
  assert.deepEqual(n.local.prepare('SELECT * FROM messages').all(),history);
 });
+
+test('terminal signal loss before delivery and after receipt: same retry clears ringing with one terminal marker',async t=>{
+ const {a,b,contact}=await pair(t),id=cid(301);
+ await ok(await send(a,contact,id,'offer'));assert.deepEqual((await events(b)).map(e=>e.kind),['offer']);
+ const direct=globalThis.fetch;let drop='before',hangups=0;
+ globalThis.fetch=async(url,init)=>{
+  if(new URL(url).pathname==='/federation/call'&&JSON.parse(init.body).kind==='hangup'){
+   hangups++;if(drop==='before'){drop='after';throw Error('synthetic lost request');}
+   if(drop==='after'){drop='none';await direct(url,init);throw Error('synthetic lost response');}
+  }
+  return direct(url,init);
+ };
+ const error=await send(a,contact,id,'hangup');assert.equal(error.status,502);assert.equal((await error.json()).call_code,'SIGNAL-NETWORK');
+ assert.deepEqual((await events(b)).map(e=>e.kind),['offer'],'baseline caller remains ringing after loss');
+ const ambiguous=await send(a,contact,id,'hangup');assert.equal(ambiguous.status,502);
+ assert.deepEqual((await events(b)).map(e=>e.kind),['hangup']);
+ await ok(await ack(b,contact,id,'hangup'));
+ await ok(await send(a,contact,id,'hangup'));assert.equal(hangups,3);
+ assert.deepEqual(await events(b),[]);assert.equal(b.local.prepare("SELECT count(*) n FROM call_event_markers WHERE contact=? AND call_id=? AND kind='hangup'").get(contact,id).n,1);
+ assert.equal(b.local.prepare("SELECT count(*) n FROM call_events WHERE contact=? AND call_id=?").get(contact,id).n,0);
+ assert.equal((await send(a,contact,id,'offer')).status,502,'late offer cannot ring again');
+});
+
+test('actual Worker terminal endpoint returns generic 401, archived 409 and login-rate 429 without call_code or federation',async t=>{
+ const {a,b,contact}=await pair(t),id=cid(302),body={contact,callId:id,kind:'hangup',mode:'audio',sdp:''};
+ await ok(await send(a,contact,id,'offer'));
+ const direct=globalThis.fetch;let downstream=0;globalThis.fetch=(...args)=>{downstream++;return direct(...args);};
+ const denied=await call(a,'/api/call-send',body,'synthetic-stale-owner');
+ assert.equal(denied.status,401);assert.deepEqual(Object.keys(await denied.json()),['error']);
+ a.local.prepare('UPDATE contacts SET archived=1 WHERE id=?').run(contact);
+ const archived=await call(a,'/api/call-send',body);assert.equal(archived.status,409);assert.deepEqual(Object.keys(await archived.json()),['error']);
+ a.env.RATE_LIMIT_MVP_ENABLED='1';a.env.RATE_LIMIT_MVP_KEY='synthetic-test-rate-key'.repeat(2);a.env.LOGIN_FAILURE_RATE={async limit(){return {success:false};}};
+ const req=new Request(a.origin+'/api/call-send',{method:'POST',headers:{authorization:'Bearer synthetic-stale-owner','content-type':'application/json','cf-connecting-ip':'203.0.113.7'},body:JSON.stringify(body)});Object.defineProperty(req,'cf',{value:{colo:'TEST'}});
+ const limited=await worker.fetch(req,a.env);assert.equal(limited.status,429);assert.equal(limited.headers.get('Retry-After'),'60');assert.deepEqual(Object.keys(await limited.json()),['error']);assert.equal(downstream,0);
+ assert.deepEqual((await events(b)).map(e=>e.kind),['offer']);
+});

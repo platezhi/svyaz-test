@@ -1,5 +1,5 @@
 import {createUiGlyph,markUiAvatarInitial,preloadUiAvatarAtlas,UI_NAV_RECESS,UI_ASSET_FILES} from './ui-assets.js?v=12';
-import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.212-composer1';
+import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.213-composer1';
 void preloadUiAvatarAtlas(document.documentElement);
 /* composer-clay-preload */
 (function preloadComposerClay(){
@@ -1132,8 +1132,14 @@ function callDialog(c){
  // hit-test initialization, rather than changing the focused dialog afterward.
  if(c.direction!=='in')d.showModal();
 }
+// Only terminal signaling is retried. New calls/session changes retire the
+// previous in-memory retry generation; nothing is persisted or auto-dialed.
+const terminalSignalAttempts=new Map(), TERMINAL_BACKOFF=[1500,4500];
+let terminalSignalGeneration=0;
+function retireTerminalSignals(){terminalSignalGeneration++;for(const r of terminalSignalAttempts.values())clearTimeout(r.timer);terminalSignalAttempts.clear();}
 function createCall(contact,mode,callId=id(),direction='out'){
- return {contact:contact.id,name:contact.name,mode,callId,session:key,epoch:callEpoch,direction,phase:'new',pc:null,stream:null,incoming:null,closed:false,signaled:false,audioOnly:false,processing:false,remoteAnswer:false,historyAccepted:false,historyConnected:false,historySince:null,historyElapsed:0,historyOutcome:null,bytes:0,month:new Date().toISOString().slice(0,7),lastStats:new Map(),statBusy:false};
+ retireTerminalSignals();
+ return {terminalGeneration:terminalSignalGeneration,peer:contact.peer,contact:contact.id,name:contact.name,mode,callId,session:key,epoch:callEpoch,direction,phase:'new',pc:null,stream:null,incoming:null,closed:false,signaled:false,audioOnly:false,processing:false,remoteAnswer:false,historyAccepted:false,historyConnected:false,historySince:null,historyElapsed:0,historyOutcome:null,bytes:0,month:new Date().toISOString().slice(0,7),lastStats:new Map(),statBusy:false};
 }
 function liveCall(c){return currentCall===c&&key===c.session&&c.epoch===callEpoch&&!c.closed;}
 // Local telephone tones, never mixed into microphone tracks or sent to the
@@ -1181,16 +1187,54 @@ function stopCallStream(stream){for(const track of stream?.getTracks?.()||[])try
 async function callRequest(path,body,session=key,ms=12000){
  if(key!==session||!session)throw callFailureError('SIGNAL-NETWORK');
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),ms);
+ let status;
  try{
   const res=await fetch('/api/'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+session,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal:controller.signal,...((path==='call-send'&&body?.kind==='hangup'||path==='call-history-report'&&body?.event==='finished')?{keepalive:true}:{})});
-  const data=await res.json();if(!res.ok)throw callFailureError(Object.hasOwn(CALL_DIAGNOSTICS,data?.call_code)?data.call_code:'SIGNAL-NETWORK');
+  status=res.status;const data=await res.json();if(!res.ok)throw callFailureError(Object.hasOwn(CALL_DIAGNOSTICS,data?.call_code)?data.call_code:'SIGNAL-NETWORK');
   return data;
- }catch(e){throw callFailureError(callCode(e,'SIGNAL-NETWORK'));}finally{clearTimeout(timer);}
+ }catch(e){
+  const failure=callFailureError(callCode(e,'SIGNAL-NETWORK'));
+  // Preserve the existing UI diagnostic. Only terminal retry eligibility
+  // distinguishes transport loss from a definite HTTP refusal, even if
+  // the response is not JSON or claims an inconsistent diagnostic code.
+  if(path==='call-send'&&body?.kind==='hangup')failure.terminalRetry=failure.callCode==='SIGNAL-NETWORK'&&(status===undefined||[502,503,504].includes(status));
+  throw failure;
+ }finally{clearTimeout(timer);}
 }
 function sendCallSignal(c,kind,sdp=''){
  if(c.epoch!==callEpoch||key!==c.session)return Promise.reject(callFailureError('SIGNAL-NETWORK'));
  if(kind!=='hangup'&&(typeof sdp!=='string'||!sdp.startsWith('v=0')||sdp.length>16000))return Promise.reject(callFailureError('SIGNAL-PAYLOAD'));
  return callRequest('call-send',{contact:c.contact,callId:c.callId,kind,mode:c.mode,sdp},c.session);
+}
+function sendTerminalCallSignal(c,late=false){
+ const marker=c.contact+':'+c.callId, snapshot=()=>contacts.find(x=>x.id===c.contact&&x.peer===c.peer&&!x.archived);
+ const current=()=>c.epoch===callEpoch&&c.session===key&&c.terminalGeneration===terminalSignalGeneration&&!!snapshot();
+ if(!current())return;
+ let entry=terminalSignalAttempts.get(marker);
+ if(entry){
+  // If an offer/answer was still in flight when locally cancelled, the
+  // former path reasserted hangup after its response for older peers.
+  // Preserve that one reassertion within the same three-attempt budget.
+  if(!late||entry.reasserted||entry.attempts>=3||syncTransition||Date.now()>=entry.expires)return;
+  if(entry.pending||entry.timer!=null){entry.lateRequested=true;return;}
+  if(!entry.succeeded)return;
+  entry.reasserted=true;entry.succeeded=false;
+ }else{
+  if(terminalSignalAttempts.size>=64){const old=[...terminalSignalAttempts].find(([,v])=>!v.pending&&v.timer==null)||terminalSignalAttempts.entries().next().value;clearTimeout(old[1].timer);terminalSignalAttempts.delete(old[0]);}
+  entry={attempts:0,pending:false,timer:null,succeeded:false,reasserted:late,lateRequested:false,expires:Date.now()+45000,syncEpoch:syncSession};terminalSignalAttempts.set(marker,entry);
+ }
+ const eligible=()=>terminalSignalAttempts.get(marker)===entry&&current()&&entry.syncEpoch===syncSession&&Date.now()<entry.expires;
+ const attempt=()=>{
+  entry.timer=null;if(!eligible()||entry.attempts>=3||entry.attempts>0&&syncTransition)return;
+  entry.attempts++;entry.pending=true;
+  void sendCallSignal(c,'hangup').then(()=>{entry.pending=false;entry.succeeded=true;if(entry.lateRequested&&!entry.reasserted&&eligible())sendTerminalCallSignal(c,true);},error=>{
+   entry.pending=false;
+   // Never replay auth, payload, archived, closed or unsupported errors.
+   if(error?.terminalRetry!==true||!eligible()||syncTransition||entry.attempts>=3)return;
+   entry.timer=setTimeout(attempt,TERMINAL_BACKOFF[entry.attempts-1]);
+  });
+ };
+ attempt();
 }
 function callHistoryClock(){return typeof window.performance?.now==='function'?window.performance.now():Date.now();}
 function explicitCallOutcome(c){
@@ -1310,13 +1354,13 @@ async function continueCall(c,audioOnly=false){
   const sdp=await gatherCall(c,description);if(!sdp||!liveCall(c))return;
   c.signaled=true;phaseCall(c,'signal',uiText('Передаём ')+(c.direction==='in'?uiText('ответ'):uiText('вызов'))+uiText(' серверу собеседника…'),15000,'SIGNAL-NETWORK');
   await sendCallSignal(c,c.direction==='in'?'answer':'offer',sdp);
-  if(!liveCall(c)){void sendCallSignal(c,'hangup').catch(()=>{});return;}
+  if(!liveCall(c)){sendTerminalCallSignal(c,true);return;}
   if(c.phase!=='connected'&&c.phase!=='disconnected'){
    if(c.direction==='out'&&!c.remoteAnswer)phaseCall(c,'ringing',uiText('Ожидаем ответа…'),CALL_LIMITS.answer,'SIGNAL-NO-ANSWER');
    else phaseCall(c,'connecting',uiText('Устанавливаем прямое соединение…'),CALL_LIMITS.connect,'ICE-TIMEOUT');
   }
   scheduleCallPoll(0);
- }catch(e){if(liveCall(c))await failCall(c,callCode(e,'MEDIA-FAILED'));else if(c.signaled)void sendCallSignal(c,'hangup').catch(()=>{});}
+ }catch(e){if(liveCall(c))await failCall(c,callCode(e,'MEDIA-FAILED'));else if(c.signaled)sendTerminalCallSignal(c,true);}
  finally{c.processing=false;}
 }
 function callCaptureBusy(){return typeof inlineRecord!=='undefined'&&!!inlineRecord;}
@@ -1352,11 +1396,11 @@ async function endCall(c,notify,outcome=null){
  c.offer=null;c.stream=null;c.incoming=null;c.pc=null;c.dialog?.close();c.dialog?.remove();
  // A previously open conversation may need its normal desktop/mobile
  // presentation restored after a rotation during the call.
- if(notify&&c.signaled)void sendCallSignal(c,'hangup').catch(()=>{});
+ if(notify&&c.signaled)sendTerminalCallSignal(c);
  scheduleCallPoll();
  if(typeof desktopChatResize==='function')try{desktopChatResize();}catch{}
 }
-function rejectCallEvent(e,session,epoch){rememberTerminal(e.contact,e.callId);void sendCallSignal({contact:e.contact,callId:e.callId,mode:e.mode,session,epoch},'hangup').catch(()=>{});}
+function rejectCallEvent(e,session,epoch){rememberTerminal(e.contact,e.callId);const contact=contacts.find(x=>x.id===e.contact&&x.peer&&!x.archived);if(contact)sendTerminalCallSignal({contact:e.contact,peer:contact.peer,callId:e.callId,mode:e.mode,session,epoch,terminalGeneration:terminalSignalGeneration});}
 const validCallEvent=e=>e&&typeof e.contact==='string'&&/^[a-f0-9]{32}$/.test(e.contact)&&typeof e.callId==='string'&&/^[a-f0-9]{32}$/.test(e.callId)&&['offer','answer','hangup'].includes(e.kind)&&['audio','video'].includes(e.mode)&&Number.isFinite(e.created)&&typeof e.sdp==='string';
 async function processCallEvents(events,session,epoch,syncEpoch=syncSession){
  const valid=Array.isArray(events)?events.filter(validCallEvent):[];
@@ -1408,7 +1452,7 @@ async function pollCalls(){
  catch{if(session===key&&epoch===callEpoch&&syncEpoch===syncSession&&!syncTransition&&currentCall&&liveCall(currentCall)&&!currentCall.connected)setCallDiagnostic(currentCall,'SIGNAL-POLL');}
  finally{callPolling=false;scheduleCallPoll();}
 }
-function resetCalls(){stopCallCue();if(currentCall)void endCall(currentCall,true);callEpoch++;callUsageByContact={};callUsageMonth='';callUsageChecked=0;seenCallEvents.clear();terminalCalls.clear();lastCallDiagnostic=null;if(typeof resetCallHistory==='function')resetCallHistory();}
+function resetCalls(){stopCallCue();if(currentCall)void endCall(currentCall,true);callEpoch++;retireTerminalSignals();callUsageByContact={};callUsageMonth='';callUsageChecked=0;seenCallEvents.clear();terminalCalls.clear();lastCallDiagnostic=null;if(typeof resetCallHistory==='function')resetCallHistory();}
 scheduleCallPoll();document.addEventListener('visibilitychange',()=>{syncCallCue();if(currentCall?.pc){const c=currentCall,state=c.pc.connectionState||c.pc.iceConnectionState;observeCallHistoryConnection(c,state==='connected'||state==='completed');}scheduleCallPoll(document.hidden?4000:0);});window.addEventListener('pagehide',()=>{if(currentCall)void endCall(currentCall,true);});
 
 async function login(value){ordinaryResetDrafts();if(typeof resetLocalAiLogos==='function')resetLocalAiLogos();if(typeof setReceiverAvailability==='function')setReceiverAvailability(false);aiDialogReset();resetGroupsMvp();clearInlineGptSession();resetSyncSession();resetCalls();clearChatCache();if(key!==value){resetRecordingOwnerSession();clearAddressSession();clearInlineRecordedPlayers();closeMediaViewIfOpen();clearMediaUploadDrafts();avatarCache.clear();active=null;messages=[];more=false;contacts=[];lastSignature='';}key=value;const loginSession=syncSession;try{const d=await api('state');if(loginSession!==syncSession||key!==value)return;localStorage.setItem('svyaz-key',key);settleProfileLanguage(!!d.name);setReceiverAvailability(d.receiver_enabled===true);me=d.name||'';contacts=d.contacts;if(typeof agentCheckApplyState==='function')agentCheckApplyState(d);storageByChat={};storageCheckedAt=0;void refreshStorage(true);lastUnread=null;updateUnread();void initPush();if(!me){show('setup');return;}syncTransition=false;show('app');setHomeSection('chats');if(typeof agentCheckLoad==='function')void agentCheckLoad();setMyProfile(d);renderContacts();status(true);void prefetchChats();if(!pendingPushRoute&&!active&&contacts.filter(c=>c.peer).length===1)select(contacts.find(c=>c.peer),false);await refresh();if(pendingPushRoute)await openPendingPushRoute();void pollUpdate(true);if(sessionStorage.getItem(pendingKey))await acceptPending();}catch(e){if(loginSession!==syncSession||key!==value)return;resetSyncSession();resetCalls();resetRecordingOwnerSession();closeMediaViewIfOpen();clearMediaUploadDrafts();key='';localStorage.removeItem('svyaz-key');show('login');$('login-error').textContent=e.message;}}
@@ -3498,7 +3542,7 @@ function invitationEntry(beforeLogin=false){const field=node('input');field.plac
 $('new-compose').onclick=openHomePlus;$('connect').onclick=()=>invitationEntry();$('home-search-input').oninput=filterHomeContacts;$('home-search').onsubmit=e=>{e.preventDefault();filterHomeContacts();};$('clear-search').onclick=clearHomeSearch;$('chat-search-toggle').onclick=toggleChatSearch;$('e2ee-toggle').onclick=()=>void showE2EE();$('chat-search-input').oninput=()=>scheduleChatSearch();$('chat-search-bar').onsubmit=e=>{e.preventDefault();scheduleChatSearch(true);};$('chat-search-close').onclick=()=>{clearChatSearch();void markRead();};$('notification-button').onclick=showNotifications;
 function repoName(raw){const v=raw.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');return /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(v)?v:null;}
 function newerVersion(latest,current){const a=latest.split('.').map(Number),b=current.split('.').map(Number);for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]>b[i];}return false;}
-const CLIENT_VERSION='1.9.212';
+const CLIENT_VERSION='1.9.213';
 // The worker can deploy JS and CSS on different edges momentarily; never rely on an old cached stylesheet.
 let matchingStyleLoad=null;
 function hasMatchingStyles(){try{return getComputedStyle(document.documentElement).getPropertyValue('--svyaz-ui-version').trim()==='svyaz-'+CLIENT_VERSION.replace(/\./g,'-');}catch{return false;}}
