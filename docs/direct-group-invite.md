@@ -1,0 +1,13 @@
+# Addressed group invitations in direct chats
+
+On a server with the existing groups capability and contact-agent metadata, the host selects connected personal contacts and explicitly confirms **Invite**. The ordinary group invitation receipt (v3, one use, 24 hours) is created with the original request ID. Each stable direct-message ID is the reserved member ID. No new migration or central service.
+
+The ordinary message contains a typed, non-bearer reference (`SVYAZ_GROUP_INVITE1:<group>:<member>`), not the URL, nonce, contact secret or owner key. The new client renders a compact card; it cannot be copied, forwarded, edited or shared via ordinary message actions. History supplied to AI and server search excludes the reference. Provider calls are not part of this workflow.
+
+On **Join group**, the authenticated recipient server checks the exact incoming reference and original personal pair, then requests the still-pending receipt from that same host through the pair-authenticated federation endpoint. The host rechecks its exact outgoing message, contact, member, pending status, expiry, revocation and host-admin state. Opening a receipt does not join. Existing explicit group-consent / refuse flow and its independent member token remain unchanged.
+
+Protected or key-exchanging chats, marked agents, archived, stale or changed contacts are not direct recipients. The initiating browser freshly checks local verification before each send/open/consent. Servers enforce their actual key/contact/agent state on insert and delivery/receipt. A server cannot observe a purely device-local pin that changes after a queued request; only the non-bearer marker can be queued, never a usable receipt, and the receiving browser checks its own local pin before fetching the receipt or accepting. No claim of E2EE for group invitations or group messages.
+
+Lost acknowledgements reuse the existing invite request/member ID, and the ordinary message queue retries only the same marker. Revoked, expired, or definitively refused deliveries cease automatic retry. A user may explicitly retry a still-pending receipt from group settings. Already admitted members use the existing removal action. An older recipient may see a readable update notice with the non-bearer marker but must update to open it. Manual links remain an explicit fallback in pending invitation settings, not the primary selection/send flow.
+
+Local verification uses isolated synthetic Worker/SQLite nodes and Chromium. Physical Safari/iPhone, actual Cloudflare deployment and push delivery are separate acceptance checks; no production records or keys are needed for local tests.

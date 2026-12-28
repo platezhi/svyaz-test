@@ -481,7 +481,7 @@ dialog::backdrop{background:#0005}
 @media(max-width:330px){.settings-row{gap:9px;padding-inline:11px;font-size:15px}.settings-value{font-size:12px}.settings-row:not(:last-child)::after{left:50px}}
 
 /* Floating glass navigation, with room for the iPhone home indicator. */
-:root{--svyaz-ui-version:svyaz-1-9-204;--nav-glass:rgba(255,255,255,.83);--nav-edge:rgba(28,43,60,.13);--nav-active:rgba(51,139,215,.13);--nav-shadow:0 5px 18px rgba(28,43,60,.08)}
+:root{--svyaz-ui-version:svyaz-1-9-205;--nav-glass:rgba(255,255,255,.83);--nav-edge:rgba(28,43,60,.13);--nav-active:rgba(51,139,215,.13);--nav-shadow:0 5px 18px rgba(28,43,60,.08)}
 :root[data-theme="dark"]{--nav-glass:rgba(33,34,38,.89);--nav-edge:rgba(255,255,255,.17);--nav-active:rgba(94,164,234,.22);--nav-shadow:0 5px 18px rgba(0,0,0,.24)}
 #sidebar>footer{border-top:0;background:transparent;padding:5px 16px 4px}
 /* One porcelain capsule; real navigation buttons and labels, no individual rims. */
@@ -1691,6 +1691,15 @@ html[data-round-input="pointer"] :is(button,a[href],[role="button"],[role="link"
 
 #modal .forward-batch-status{display:grid;gap:4px;max-height:34dvh;overflow-y:auto;overscroll-behavior:contain;grid-auto-rows:max-content}
 #modal .forward-batch-name>small{font-size:12px;font-weight:400;color:var(--muted)}
+/* Anchored direct-invite action must not overlap the centered title on iPhone. */
+#modal.detail-sheet.group-picker-screen:has(.group-invite-list) .modal-head{grid-template-columns:44px minmax(0,1fr) auto;column-gap:8px}
+#modal.detail-sheet.group-picker-screen:has(.group-invite-list) #modal-title{font-size:16px;overflow-wrap:anywhere}
+#modal.detail-sheet.group-picker-screen:has(.group-invite-list) #group-picker-next{min-height:44px;min-width:90px;border:0;background:transparent;box-shadow:none;font-weight:500;font-size:15px;padding:8px 4px}
+/* Typed non-bearer group invitation card: no raw address or secret field. */
+#messages .bubble.direct-group-invite{min-width:min(230px,100%);white-space:normal;display:grid;gap:8px}
+#messages .direct-group-invite>strong{display:flex;align-items:center;gap:9px;font-weight:550;font-size:15px}
+#messages .direct-group-invite>p{color:var(--muted);font-size:13px;line-height:1.35}
+#messages .direct-group-invite>button{min-height:44px;font-size:14px;width:100%;white-space:normal}
 /* Entry pages use the same local mascot and action materials as authenticated
    screens. Keep their native forms, labels, input semantics and callbacks. */
 .login{
