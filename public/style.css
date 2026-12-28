@@ -479,7 +479,7 @@ dialog::backdrop{background:#0005}
 @media(max-width:330px){.settings-row{gap:9px;padding-inline:11px;font-size:15px}.settings-value{font-size:12px}.settings-row:not(:last-child)::after{left:50px}}
 
 /* Floating glass navigation, with room for the iPhone home indicator. */
-:root{--svyaz-ui-version:svyaz-1-9-213;--nav-glass:rgba(255,255,255,.83);--nav-edge:rgba(28,43,60,.13);--nav-active:rgba(51,139,215,.13);--nav-shadow:0 5px 18px rgba(28,43,60,.08)}
+:root{--svyaz-ui-version:svyaz-1-9-214;--nav-glass:rgba(255,255,255,.83);--nav-edge:rgba(28,43,60,.13);--nav-active:rgba(51,139,215,.13);--nav-shadow:0 5px 18px rgba(28,43,60,.08)}
 :root[data-theme="dark"]{--nav-glass:rgba(33,34,38,.89);--nav-edge:rgba(255,255,255,.17);--nav-active:rgba(94,164,234,.22);--nav-shadow:0 5px 18px rgba(0,0,0,.24)}
 #sidebar>footer{border-top:0;background:transparent;padding:5px 16px 4px}
 /* One porcelain capsule; real navigation buttons and labels, no individual rims. */
@@ -1689,21 +1689,31 @@ html[data-round-input="pointer"] :is(button,a[href],[role="button"],[role="link"
 #modal.detail-sheet.forward-picker-screen #group-picker-next{min-width:68px;min-height:44px;border:0;border-radius:0;background:transparent;box-shadow:none;font-weight:500;font-size:15px;padding:6px 0}
 #modal.detail-sheet.forward-picker-screen #modal-body{display:flex;flex-direction:column;min-height:0;overflow:hidden;gap:8px;padding:8px 16px max(10px,env(safe-area-inset-bottom,0px))}
 #modal.detail-sheet.forward-picker-screen #modal-body>input[type="search"]{flex:0 0 auto;min-height:44px;font-size:16px}
+#modal.detail-sheet.forward-picker-screen .forward-external-actions{display:flex;flex-direction:column;flex:0 0 auto;gap:4px;min-width:0}
+#modal.detail-sheet.forward-picker-screen .forward-external-buttons{display:flex;gap:8px;min-width:0}
+#modal.detail-sheet.forward-picker-screen .forward-external-action{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;min-height:44px;flex:1 1 0;padding:8px 10px;font-size:14px;font-weight:550;color:var(--text);background:var(--sheet-bg);border:0;border-radius:12px}
+#modal .forward-external-action>svg{width:19px;height:19px;flex:0 0 19px;color:var(--link)}
+#modal .forward-external-hint{font-size:12px;color:var(--muted);line-height:1.4}
+#modal .forward-external-hint:empty,#modal .forward-external-buttons:empty{display:none}
 #modal.detail-sheet.forward-picker-screen .forward-recipient-list{display:block;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:thin}
 #modal.detail-sheet.forward-picker-screen .forward-recipient-row{min-height:58px;gap:12px;padding:8px 0;border-bottom:1px solid var(--sheet-rule);font-size:16px;font-weight:400}
 #modal.detail-sheet.forward-picker-screen .forward-recipient-row:last-child{border-bottom:0}
+#modal .forward-recipient-section{margin:12px 0 4px;color:var(--muted);font-size:13px;font-weight:500}
+#modal .forward-recipient-warning{font-size:12px;color:var(--muted);white-space:normal;overflow-wrap:anywhere}
+#modal .forward-recipient-row:disabled .forward-recipient-circle{opacity:.4}
 #modal .forward-recipient-row>.avatar,#modal .forward-preview-person>.avatar{width:42px;height:42px;flex:0 0 42px}
 #modal .forward-recipient-name,#modal .forward-preview-person>.new-compose-name{display:flex;flex-direction:column;gap:2px;min-width:0;font-weight:400;overflow-wrap:anywhere}
 #modal .forward-recipient-circle{width:22px;height:22px;flex:0 0 22px;border:1px solid var(--muted);border-radius:50%;display:grid;place-items:center}
 #modal .forward-recipient-row[aria-pressed="true"] .forward-recipient-circle{background:var(--link);border-color:var(--link)}
-#modal .forward-recipient-row[aria-pressed="true"] .forward-recipient-circle::after{content:"";width:9px;height:5px;border:solid white;border-width:0 0 2px 2px;transform:rotate(-45deg) translateY(-1px)}
+#modal .forward-recipient-circle>svg{display:block;width:16px;height:16px;color:#fff;flex:none;pointer-events:none;filter:none}
+:root[data-theme="dark"] #modal .forward-recipient-circle>svg{color:#222225}
 #modal .forward-preview-person{display:flex;align-items:center;gap:12px;background:var(--panel);border-radius:14px;padding:10px 14px}
 #modal .forward-preview-person>span{font-size:16px}
 @media(max-width:680px),(max-width:1000px) and (max-height:500px){
  #modal.detail-sheet.forward-picker-screen[open]{position:fixed;inset:var(--app-vtop,0px) 0 auto;margin:0;width:100%;max-width:none;height:var(--app-vh,100dvh);max-height:none;border:0;border-radius:0;box-shadow:none}
  #modal.detail-sheet.forward-picker-screen .modal-head{padding-top:max(10px,env(safe-area-inset-top,0px));padding-bottom:8px}
 }
-@media(forced-colors:active){#modal .forward-recipient-circle{border-color:ButtonText}#modal .forward-recipient-row[aria-pressed="true"] .forward-recipient-circle{background:Highlight;border-color:Highlight}#modal .forward-recipient-row[aria-pressed="true"] .forward-recipient-circle::after{border-color:HighlightText}}
+@media(forced-colors:active){#modal .forward-recipient-circle{border-color:ButtonText}#modal .forward-recipient-row[aria-pressed="true"] .forward-recipient-circle{background:Highlight;border-color:Highlight}#modal .forward-recipient-circle>svg{color:HighlightText!important}}
 
 #modal .forward-batch-status{display:grid;gap:4px;max-height:34dvh;overflow-y:auto;overscroll-behavior:contain;grid-auto-rows:max-content}
 #modal .forward-batch-name>small{font-size:12px;font-weight:400;color:var(--muted)}

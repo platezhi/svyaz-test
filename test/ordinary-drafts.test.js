@@ -10,7 +10,7 @@ function fixture(){
  const elements=new Map(),calls=[],toasts=[],focus=[],noop=()=>{},classList={add:noop,remove:noop,toggle:noop,contains:()=>false},contacts=[{id:'A',peer:'https://a.invalid'},{id:'B',peer:'https://b.invalid'}];
  const $=id=>{if(!elements.has(id))elements.set(id,{value:'',classList,focus:()=>focus.push(ctx.active)});return elements.get(id);};
  let request=null,prepare=null,sequence=0,tag=0,mobile=false,visible=true;
- const ctx=vm.createContext({$,document:{hidden:false},window:{matchMedia:()=>({matches:mobile})},active:null,key:'owner',busy:false,messages:[],more:false,lastSignature:'',mediaChosenContact:null,chatCache:new Map(),contacts,clearInlineGptDraft:noop,cancelInlineRecording:noop,closeMediaViewIfOpen:noop,clearInlineRecordedPlayers:noop,clearChatSearch:noop,saveChatCache:noop,renderInlineGptTools:noop,renderRecordDraft:noop,renderMediaUploadDraft:noop,drawLock:noop,uiText:x=>x,chatTag:()=>String(tag),currentChatTag:()=>String(tag),setPeerProfile:noop,updateChatCallActions:noop,updateE2eeHeader:noop,resizeComposerInput:noop,renderContacts:noop,renderMessages:noop,scheduleVisibleRead:noop,loadMessages:async()=>{},status:noop,inlineRecord:null,recordUpload:null,composerHasObject:()=>false,gptMention:/^@GPT/,sendInlineGpt:async()=>{throw Error('unexpected GPT');},id:()=>String(++sequence),prepareE2eeText:async(c,id,text)=>prepare?await prepare(c,id,text):'wire:'+id+':'+text,api:async(path,body)=>{calls.push({...body});return request?await request(path,body):{delivered:true};},refresh:async()=>{},scrollLatest:noop,toast:t=>toasts.push(t)});
+ const ctx=vm.createContext({$,document:{hidden:false},window:{matchMedia:()=>({matches:mobile})},active:null,key:'owner',busy:false,messages:[],more:false,lastSignature:'',mediaChosenContact:null,chatCache:new Map(),contacts,clearInlineGptDraft:noop,cancelInlineRecording:noop,closeMediaViewIfOpen:noop,clearInlineRecordedPlayers:noop,clearChatSearch:noop,saveChatCache:noop,renderInlineGptTools:noop,renderRecordDraft:noop,renderMediaUploadDraft:noop,drawLock:noop,uiText:x=>x,chatTag:()=>String(tag),currentChatTag:()=>String(tag),setPeerProfile:noop,updateChatCallActions:noop,updateE2eeHeader:noop,resizeComposerInput:noop,renderContacts:noop,renderMessages:noop,scheduleVisibleRead:noop,loadMessages:async()=>{},status:noop,inlineRecord:null,recordUpload:null,composerHasObject:()=>false,e2eeRequiresProtection:async()=>false,forwardRecipientProtection:async id=>ctx.e2eeRequiresProtection(id),forwardRecipientSiblingProtected:()=>false,gptMention:/^@GPT/,sendInlineGpt:async()=>{throw Error('unexpected GPT');},id:()=>String(++sequence),prepareE2eeText:async(c,id,text)=>prepare?await prepare(c,id,text):'wire:'+id+':'+text,api:async(path,body)=>{calls.push({...body});return request?await request(path,body):{delivered:true};},refresh:async()=>{},scrollLatest:noop,toast:t=>toasts.push(t)});
  const sendButton={events:{},disabled:false,addEventListener(k,fn){this.events[k]=fn;}};$('composer').querySelector=()=>sendButton;ctx.composerComposing=false;
  vm.runInContext(focusHelper+'\n'+helper+'\n'+pick('function setComposerText(')+'\n'+pick('function select(c,open=true)')+'\n'+pick("$('composer').onsubmit=")+'\n'+pick("installComposerSendFocus($('composer')"),ctx);
  $('app').classList={...classList,contains:()=>visible};
@@ -78,4 +78,20 @@ test('forward ambiguous network failure preserves ordinary stable retry, no auto
  f.request(async()=>{throw Error('network');});await f.sendForward({current:()=>true,protection:async()=>true});
  assert.equal(f.read(),'forwarded retry');assert.equal(f.calls.length,1);assert.match(f.toasts.at(-1),/не подтверждена/);
  f.request(null);await f.send();assert.deepEqual(f.calls[0],f.calls[1]);
+});
+
+test('explicit forward origin and source protection persist on manual composer retry, even after definite rejection',async()=>{
+ const f=fixture();f.select('A');f.write('forwarded retry');f.prepare(async(c,id,text)=>text);
+ f.request(async()=>{throw Object.assign(Error('competing history'),{status:409});});
+ const guard={peer:'https://a.invalid',source:{contact:'B',peer:'https://b.invalid',local:null,remote:null},current:()=>true,protection:async()=>true};
+ await f.sendForward(guard);assert.equal(f.calls.length,1);assert.equal(f.calls[0].forwardPeer,guard.peer);
+ f.ctx.e2eeRequiresProtection=async id=>id==='B';await f.send();assert.equal(f.calls.length,1);assert.equal(f.read(),'forwarded retry');
+ f.ctx.e2eeRequiresProtection=async()=>false;f.request(null);await f.send();assert.deepEqual(f.calls[0],f.calls[1]);
+});
+
+test('forwardPaused explicit result retains same-ID manual composer retry instead of queued success',async()=>{
+ const f=fixture();f.select('A');f.write('paused text');f.prepare(async(c,id,text)=>text);
+ f.request(async()=>({delivered:false,forwardPaused:true}));await f.sendForward({peer:'https://a.invalid',current:()=>true,protection:async()=>true});
+ assert.equal(f.read(),'paused text');assert.match(f.toasts.at(-1),/не подтверждена/);assert.equal(f.calls.length,1);
+ f.request(null);await f.send();assert.deepEqual(f.calls[0],f.calls[1]);assert.equal(f.read(),'');
 });

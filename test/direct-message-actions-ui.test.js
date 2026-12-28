@@ -198,3 +198,98 @@ test('attachment confirmation and ambiguous retry freshly block source or recipi
  f.pin(true);await f.button('Повторить незавершённое').onclick();assert.equal(f.requests.length,1);f.pin(false);
  await f.button('Повторить незавершённое').onclick();assert.equal(f.requests.length,2);assert.equal(f.requests[0].body.id,f.requests[1].body.id);
 });
+
+test('existing conversation is first and empty parallel pair cannot start an accidental duplicate through forwarding',async()=>{
+ const f=fixture();f.target.last_message_at=1000;
+ f.ctx.contacts.push({id:'aa',peer:f.target.peer,name:'B'});
+ f.open();await f.button('Переслать').onclick();
+ const list=find(f.elements['modal-body'],x=>x.className==='new-compose-list forward-recipient-list');
+ const rows=list.children.filter(x=>x.tag==='button'&&x.attrs['aria-label']?.startsWith('B · '));
+ assert.equal(rows.length,2);assert.match(rows[0].attrs['aria-label'],/ · b$/);assert.ok(!rows[0].disabled);assert.equal(rows[1].disabled,true);
+ await rows[1].onclick();assert.equal(f.requests.length,0);assert.equal(f.button('Выбрать').disabled,true);
+ await rows[0].onclick();await f.button('Выбрать').onclick();await f.button('Отправить').onclick();
+ assert.equal(f.requests.length,1);assert.equal(f.requests[0].body.contact,'b');
+});
+
+test('parallel empty alias cannot bypass protected existing chat; stale selection never retargets after history appears',async()=>{
+ const f=fixture();f.target.last_message_at=1000;f.target.e2ee_secure=1;
+ f.ctx.contacts.push({id:'aa',peer:f.target.peer,name:'B'});
+ f.open();await f.button('Переслать').onclick();
+ const list=find(f.elements['modal-body'],x=>x.className==='new-compose-list forward-recipient-list');
+ const rows=list.children.filter(x=>x.tag==='button'&&x.attrs['aria-label']?.startsWith('B · '));assert.equal(rows.length,1);assert.equal(rows[0].disabled,true);
+ await rows[0].onclick();assert.equal(f.button('Выбрать').disabled,true);assert.deepEqual(f.requests,[]);
+ const stale=fixture();const other={id:'aa',peer:stale.target.peer,name:'B'};stale.ctx.contacts.push(other);
+ stale.open();await stale.button('Переслать').onclick();const initial=find(stale.elements['modal-body'],x=>x.attrs?.['aria-label']==='B · https://b.fixture · b');
+ await initial.onclick();await stale.button('Выбрать').onclick();other.last_message_at=1000;
+ await stale.button('Отправить').onclick();assert.equal(stale.ctx.active,'a');assert.deepEqual(stale.requests,[]);
+});
+
+test('two actual existing histories remain separately labelled; select explicit ID only',async()=>{
+ const f=fixture();f.target.last_message_at=1000;f.ctx.contacts.push({id:'aa',peer:f.target.peer,name:'B',last_message_at:2000});
+ f.open();await f.button('Переслать').onclick();const list=find(f.elements['modal-body'],x=>x.className==='new-compose-list forward-recipient-list');
+ const rows=list.children.filter(x=>x.tag==='button'&&x.attrs['aria-label']?.startsWith('B · '));assert.equal(rows.length,2);assert.ok(rows.every(x=>!x.disabled));assert.notEqual(rows[0].attrs['aria-label'],rows[1].attrs['aria-label']);
+ await rows.find(x=>x.attrs['aria-label'].endsWith(' · b')).onclick();await f.button('Выбрать').onclick();await f.button('Отправить').onclick();assert.deepEqual(f.requests.map(x=>x.body.contact),['b']);
+});
+
+test('uncertain exact text and media retries do not retarget when a competing history arrives after dispatch',async()=>{
+ const f=fixture({send:async b=>{if(b.contact==='b'&&!f.requests.some((r,i)=>i<f.requests.length-1&&r.body.contact==='b'))throw Error('lost ACK');return {delivered:true};}});
+ f.ctx.contacts.push({id:'c',peer:'https://c.fixture',name:'C'});await multiPreview(f);await f.button('Отправить').onclick();
+ const prior=f.requests.find(x=>x.body.contact==='b').body;f.ctx.contacts.push({id:'aa',peer:f.target.peer,name:'B',last_message_at:1000});
+ await f.button('Повторить незавершённое').onclick();assert.deepEqual(f.requests.at(-1).body,prior);assert.equal(f.requests.filter(x=>x.body.contact==='aa').length,0);
+ let n=0;const m=fixture({message:{media:fixtureMedia},mediaForward:async()=>{if(n++===0)throw Error('lost ACK');return {complete:true,delivered:true};}});
+ m.open();await m.button('Переслать').onclick();m.button('B').onclick();m.button('Выбрать').onclick();await m.button('Отправить').onclick();const old=m.requests[0].body;
+ m.ctx.contacts.push({id:'aa',peer:m.target.peer,name:'B',last_message_at:1000});await m.button('Повторить незавершённое').onclick();assert.deepEqual(m.requests.at(-1).body,old);assert.equal(m.requests.length,2);
+});
+
+test('empty protected or pending sibling blocks visible plain forwarding, archived sibling not counted; local sibling pin checked fresh',async()=>{
+ for(const mode of [{e2ee_secure:1},{e2ee_local:'pending'},{e2ee_remote:'pending'}]){
+  const f=fixture();const sibling={id:'aa',peer:f.target.peer,name:'B',...mode};f.ctx.contacts.push(sibling);
+  f.open();await f.button('Переслать').onclick();const list=find(f.elements['modal-body'],x=>x.className==='new-compose-list forward-recipient-list');
+  const row=find(list,x=>x.attrs?.['aria-label']==='B · https://b.fixture · b');assert.equal(row.disabled,true);assert.ok(find(row,x=>x.textContent.includes('защищённое подключение')));
+  await row.onclick();assert.equal(f.button('Выбрать').disabled,true);
+  sibling.archived=true;const input=find(f.elements['modal-body'],x=>x.tag==='input');input.oninput();
+  assert.equal(find(list,x=>x.attrs?.['aria-label']==='B · https://b.fixture').disabled,false);
+ }
+ const f=fixture();f.target.last_message_at=1000;f.ctx.contacts.push({id:'aa',peer:f.target.peer,name:'B'});
+ f.open();await f.button('Переслать').onclick();f.button('B').onclick();f.button('Выбрать').onclick();
+ f.pinTarget('aa',true);await f.button('Отправить').onclick();assert.deepEqual(f.requests,[]);assert.equal(f.ctx.active,'a');
+});
+test('active sibling added or protected while source/target checks are pending fails closed, no dispatch',async()=>{
+ const f=fixture();f.open();await f.button('Переслать').onclick();f.button('B').onclick();f.button('Выбрать').onclick();
+ let release;f.hold(new Promise(r=>release=r));const sending=f.button('Отправить').onclick();
+ f.ctx.contacts.push({id:'aa',peer:f.c.peer,name:'A',e2ee_local:'pending'});release(false);await sending;assert.deepEqual(f.requests,[]);
+});
+
+test('forwardPaused server response never becomes automatic queued success; exact explicit multi retry remains available',async()=>{
+ let count=0;const f=fixture({send:async b=>{if(b.contact==='b'&&count++===0)return {delivered:false,forwardPaused:true};return {delivered:true};}});
+ f.ctx.contacts.push({id:'c',peer:'https://c.fixture',name:'C'});await multiPreview(f);await f.button('Отправить').onclick();
+ const prior=f.requests.find(x=>x.body.contact==='b').body;assert.ok(f.button('Повторить незавершённое'));assert.match(f.elements['modal-body'].children.map(x=>x.textContent).join(' '),/перед повтором|Отправка не подтверждена|Закроешь|закроешь/);
+ await f.button('Повторить незавершённое').onclick();assert.deepEqual(f.requests.at(-1).body,prior);
+});
+
+test('forward picker exposes explicit external share and centered shared check glyph without touching chosen recipients',async()=>{
+ const calls=[],f=fixture({navigator:{canShare:data=>typeof data.text==='string',share:async data=>calls.push(JSON.parse(JSON.stringify(data)))}});
+ f.open();await f.button('Переслать').onclick();assert.deepEqual(calls,[]);
+ await f.button('B').onclick();const row=f.button('B'),circle=find(row,e=>e.className==='forward-recipient-circle');
+ assert.equal(row.attrs['aria-pressed'],'true');assert.equal(circle.children[0].attrs.viewBox,'0 -1 24 24');assert.equal(circle.children[0].attrs['data-glyph'],'action.check');
+ await f.button('Поделиться…').onclick();assert.deepEqual(calls,[{text:'ordinary message'}]);assert.deepEqual(f.requests,[]);assert.equal(row.attrs['aria-pressed'],'true');assert.equal(f.elements['modal-title'].textContent,'Переслать');
+ f.pin(true);await f.button('Поделиться…').onclick();await f.button('Копировать').onclick();assert.equal(calls.length,1);assert.deepEqual(f.requests,[]);
+});
+test('picker external controls reject unsafe source, cancellation, revoked activation, and native failure without auto-copy',async()=>{
+ const calls=[],nav={userActivation:{isActive:true},canShare:d=>typeof d.text==='string',share:async d=>calls.push(d.text)};
+ let f=fixture({navigator:nav});f.open();await f.button('Переслать').onclick();
+ let release;f.hold(new Promise(r=>release=r));const sharing=f.button('Поделиться…').onclick();nav.userActivation.isActive=false;release(false);await sharing;assert.deepEqual(calls,[]);assert.match(find(f.elements['modal-body'],e=>e.className==='forward-external-hint').textContent,/ещё раз/);
+ f.hold(null);nav.userActivation.isActive=true;await f.button('Поделиться…').onclick();assert.deepEqual(calls,['ordinary message']);
+ f=fixture({navigator:{canShare:()=>true,share:async()=>{throw Object.assign(new Error('cancel'),{name:'AbortError'})}}});f.open();await f.button('Переслать').onclick();await f.button('Поделиться…').onclick();assert.deepEqual(f.requests,[]);assert.ok(!f.events.some(e=>Array.isArray(e)&&e[0]==='copy'));
+ f=fixture({navigator:{clipboard:undefined}});f.open();await f.button('Переслать').onclick();assert.match(find(f.elements['modal-body'],e=>e.className==='forward-external-hint').textContent,/скопируй вручную/);
+ f=fixture();f.open();await f.button('Переслать').onclick();await f.button('Копировать').onclick();assert.deepEqual(f.events.filter(e=>Array.isArray(e)&&e[0]==='copy'),[['copy','ordinary message']]);assert.deepEqual(f.requests,[]);
+ f=fixture({message:{body:'https://private.workers.dev'},navigator:nav});f.open();await f.button('Переслать').onclick();assert.equal(find(f.elements['modal-body'],e=>e.className==='forward-external-actions'),undefined);
+ f=fixture({navigator:nav});f.open();await f.button('Переслать').onclick();f.hold(new Promise(r=>release=r));const stale=f.button('Поделиться…').onclick();f.ctx.closeModal();release(false);await stale;assert.deepEqual(calls,['ordinary message']);
+});
+
+test('final external action repeats fresh related active connection check after opening picker',async()=>{
+ const calls=[],f=fixture({navigator:{canShare:d=>typeof d.text==='string',share:async d=>calls.push(d.text)}});
+ f.ctx.contacts.push({id:'source-parallel',peer:f.c.peer,name:'Same server'});
+ f.open();await f.button('Переслать').onclick();f.pinTarget('source-parallel',true);await f.button('Поделиться…').onclick();assert.deepEqual(calls,[]);assert.deepEqual(f.requests,[]);
+ f.pinTarget('source-parallel',false);await f.button('Поделиться…').onclick();assert.deepEqual(calls,['ordinary message']);
+});
