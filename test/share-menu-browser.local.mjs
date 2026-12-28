@@ -20,7 +20,7 @@ function makeNode(i){
  const local=new DatabaseSync(':memory:');local.exec(schema);
  const db={prepare(q){const stmt=local.prepare(q);return{bind(...args){args=args.map(x=>x instanceof ArrayBuffer?new Uint8Array(x):x);return{first:async()=>stmt.get(...args),all:async()=>({results:stmt.all(...args)}),run:async()=>stmt.run(...args),execute:()=>/^\s*SELECT\b/i.test(q)?{results:stmt.all(...args)}:stmt.run(...args)}}}},batch:async statements=>{local.exec('BEGIN IMMEDIATE');try{const r=statements.map(s=>s.execute());local.exec('COMMIT');return r;}catch(e){local.exec('ROLLBACK');throw e;}}};
  const key=String(i+1).repeat(32);
- return{origin:syntheticOrigin(i),key,local,env:{OWNER_KEY:key,DB:db,SVYAZ_GROUPS_MVP:'1',SVYAZ_AI_GROUPS:'1',ASSETS:{fetch:async()=>Response.json({version:'1.9.202'})}}}
+ return{origin:syntheticOrigin(i),key,local,env:{OWNER_KEY:key,DB:db,SVYAZ_GROUPS_MVP:'1',SVYAZ_AI_GROUPS:'1',ASSETS:{fetch:async()=>Response.json({version:'1.9.204'})}}}
 }
 const nodes=[0,1,2].map(makeNode),map=new Map(nodes.map(n=>[n.origin,n]));
 const [a,b,c]=nodes;
@@ -68,7 +68,7 @@ try{
  await openChat('Источник');
  const source=page.locator('.bubble').filter({hasText:text});await source.waitFor({timeout:30000});
  async function picker(){await source.click({button:'right'});await page.locator('.direct-message-actions').getByRole('menuitem',{name:'Переслать',exact:true}).click();await page.getByRole('searchbox',{name:'Поиск получателя'}).waitFor();}
- async function choose(){await page.getByRole('searchbox',{name:'Поиск получателя'}).fill('three.gamma');await page.getByRole('button',{name:'Получатель · '+c.origin,exact:true}).click();await page.locator('.message-action-preview').filter({hasText:text}).waitFor();}
+ async function choose(){await page.getByRole('searchbox',{name:'Поиск получателя'}).fill('three.gamma');await page.getByRole('button',{name:'Получатель · '+c.origin,exact:true}).click();await page.locator('#group-picker-next').click();await page.locator('.message-action-preview').filter({hasText:text}).waitFor();}
  await picker();await page.getByRole('searchbox',{name:'Поиск получателя'}).fill('no such recipient');assert.equal(await page.getByRole('button',{name:'Получатель · '+c.origin,exact:true}).count(),0);await choose();
  assert.equal(sendRequests.length,0);if(out)await page.screenshot({path:join(out,'forward-390x844-preview.png')});
  await page.locator('#modal-body').getByRole('button',{name:'Отправить',exact:true}).click();
@@ -84,7 +84,7 @@ try{
  phase='switch to source for draft guard';await openChat('Источник');await source.waitFor();phase='open draft guard picker';await picker();await choose();
  phase='confirm with existing draft';await page.locator('#modal-body').getByRole('button',{name:'Отправить',exact:true}).click();
  await page.getByText('У получателя есть черновик, незавершённая отправка или защищённый чат.',{exact:true}).waitFor();assert.equal(sendRequests.length,1);
- phase='back to picker and cancel, then return to saved draft';await page.locator('#close').click();await page.locator('#modal-body').getByRole('button',{name:'Отмена',exact:true}).click();await page.locator('#modal').waitFor({state:'hidden'});await openChat('Получатель');assert.equal(await page.locator('#message').inputValue(),'Сохранить мой черновик');await page.locator('#message').fill('');
+ phase='back to picker and cancel, then return to saved draft';await page.locator('#close').click();await page.locator('#close').click();await page.locator('#modal').waitFor({state:'hidden'});await openChat('Получатель');assert.equal(await page.locator('#message').inputValue(),'Сохранить мой черновик');await page.locator('#message').fill('');
  // Both landscape and desktop can open real picker, no send before confirmation.
  for(const [width,height] of [[844,390],[1440,900]]){phase='viewport '+width;
   await page.setViewportSize({width,height});await openChat('Источник');await source.waitFor();await picker();await page.getByRole('searchbox',{name:'Поиск получателя'}).fill('Получатель');
