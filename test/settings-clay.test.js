@@ -41,7 +41,7 @@ test('startup preload once; delayed decode shows only reserved slots and cached 
  const back=dialog();closed.ctx.preload(back);assert.equal(back.dataset.settingsClayReady,'true');
  const settings=app.slice(app.indexOf('function showSettings(){'),app.indexOf("$('profile-button').onclick=showProfile;"));
  assert.match(settings,/void startSettingsClay\(\)/);assert.match(app,/body.replaceChildren\(\.\.\.children\);if\(typeof prepareSettingsClay==='function'\)void prepareSettingsClay\(dialog,!!body.querySelector\('\.settings-row \.settings-icon\[data-settings-clay-kind\]'\)\)/);
- assert.match(settings,/Вступить по приглашению'\),'link','purple'/);assert.match(settings,/API-приёмник'\),'link','blue'/);assert.match(settings,/Моя личная ссылка'\),'link','green'/);
+ assert.match(settings,/Вступить по приглашению'\),'link','purple'/);assert.match(settings,/Добавить источник'\),'link','blue'/);assert.match(settings,/Моя личная ссылка'\),'link','green'/);
  const pending=css.slice(css.indexOf('/* Reserve the precise slot'),css.indexOf('#modal.settings-clay-surface[data-settings-clay-ready="true"]'));
  assert.match(pending,/background:transparent;box-shadow:none/);assert.match(pending,/svg\{visibility:hidden\}/);assert.doesNotMatch(pending,/data-settings-clay-kind="(?:install|storage|contact|language)"/);
  assert.match(css,/@media\(forced-colors:active\)\{[\s\S]*?visibility:visible!important/);

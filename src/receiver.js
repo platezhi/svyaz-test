@@ -191,12 +191,13 @@ export async function receiverOwner(req,env,url,json){
     FROM receiver_sources s ORDER BY s.created DESC,s.id`,cutoff,cutoff,cutoff,cutoff);return json({sources:sources.map(s=>({...rowPublic(s),...(env.ENABLE_TELEGRAM_RECEIVER==='1'&&env.TELEGRAM_RECEIVER_SOURCE_ID===s.id?{telegram:true}:{})})),limits:RECEIVER_LIMITS});
   }
   if(req.method==='GET'&&op==='feed'){
-   const q=url.searchParams,source=q.get('source'),category=q.get('category'),kind=q.get('kind'),priority=q.get('priority'),unread=q.get('unread'),mode=q.get('mode');
-   const keys=['source','category','kind','priority','unread','mode'];
+   const q=url.searchParams,source=q.get('source'),category=q.get('category'),kind=q.get('kind'),priority=q.get('priority'),unread=q.get('unread'),mode=q.get('mode'),beforeAt=q.get('beforeAt'),beforeId=q.get('beforeId');
+   const keys=['source','category','kind','priority','unread','mode','beforeAt','beforeId'];
    if([...q.keys()].some(k=>!keys.includes(k)||q.getAll(k).length!==1)||(source!==null&&!idOk(source))||(category!==null&&!categoryOk(category))||(kind!==null&&!['message','notification'].includes(kind))||(priority!==null&&!priorityOk(priority))||(unread!==null&&unread!=='1')||(mode!==null&&!modeOk(mode)))return bad(json);
    const clauses=['e.visible=1','e.received_at>=?'],args=[Date.now()-RECEIVER_LIMITS.retentionMs];
    for(const [value,clause] of [[source,'e.source_id=?'],[category,'s.category=?'],[kind,'e.kind=?'],[priority,'e.priority=?'],[mode,'s.delivery_mode=?']])if(value!==null){clauses.push(clause);args.push(value);}
    if(unread==='1')clauses.push('e.read_at IS NULL');
+   if(beforeAt!==null||beforeId!==null){if(!source||!idOk(beforeId)||!/^\d{1,15}$/.test(beforeAt||'')||!Number.isSafeInteger(Number(beforeAt))||Number(beforeAt)<=0)return bad(json);clauses.push('(e.received_at<? OR (e.received_at=? AND e.event_id>?))');args.push(Number(beforeAt),Number(beforeAt),beforeId);}
    const query=extra=>`SELECT e.source_id,e.event_id,e.kind,e.title,e.body,e.received_at,e.priority,e.read_at,
     s.name AS source_name,s.category,s.delivery_mode AS delivery_mode${extra}
     FROM receiver_events e JOIN receiver_sources s ON s.id=e.source_id

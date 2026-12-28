@@ -258,3 +258,31 @@ test('QA: the copied notification example silently filters on a message-only con
   assert.equal((await feed(n,a.id)).length,1);
  }finally{n.close();}
 });
+
+test('source feed cursor is exact and bounded; 81/101 unread receipts never acknowledge unseen or cross-source data',async()=>{
+ const n=makeNode();try{
+  const a=await create(n,'Duplicate'),b=await create(n,'Duplicate'),empty=await create(n,'Duplicate'),raw=payload();
+  // Signed ingress respects the real quotas. Move the first synthetic batch back
+  // two hours in the isolated fixture to simulate elapsed time, not a bypass in runtime.
+  for(let i=1;i<=51;i++)assert.equal((await ingress(n,a,eventId(i),raw)).status,202);
+  const olderTime=Date.now()-2*3600000;n.local.prepare('UPDATE receiver_events SET received_at=? WHERE source_id=?').run(olderTime,a.id);
+  for(let i=52;i<=101;i++)assert.equal((await ingress(n,a,eventId(i),raw)).status,202);
+  assert.equal((await ingress(n,b,eventId(1),raw)).status,202);
+  const getSources=async()=>(await result(await call(n,'sources'),200)).sources;
+  let sources=await getSources();assert.equal(sources.find(x=>x.id===a.id).unreadCount,101);assert.equal(sources.find(x=>x.id===empty.id).lastReceived,0);
+  const page=await feed(n,a.id);assert.equal(page.length,100);assert.ok(page.every(x=>x.source_id===a.id));
+  const ids=page.map(x=>x.event_id);assert.equal(new Set(ids).size,100);
+  assert.equal((await call(n,'mark-read',{id:a.id,eventIds:ids.slice(0,81)})).status,400);
+  assert.equal((await result(await call(n,'mark-read',{id:a.id,eventIds:ids.slice(0,80)}),200)).marked,80);
+  sources=await getSources();assert.equal(sources.find(x=>x.id===a.id).unreadCount,21);assert.equal(sources.find(x=>x.id===b.id).unreadCount,1);
+  const end=page.at(-1),cursor='beforeAt='+end.received_at+'&beforeId='+end.event_id;
+  const older=(await result(await call(n,'feed?source='+a.id+'&'+cursor),200)).events;assert.equal(older.length,1);assert.ok(!ids.includes(older[0].event_id));assert.equal(older[0].source_id,a.id);
+  assert.equal((await call(n,'feed?'+cursor)).status,400);assert.equal((await call(n,'feed?source='+a.id+'&beforeAt='+end.received_at)).status,400);
+  assert.equal((await call(n,'feed?source='+a.id+'&beforeAt=NaN&beforeId='+end.event_id)).status,400);
+  assert.equal((await result(await call(n,'mark-read',{id:a.id,eventIds:ids.slice(80)}),200)).marked,20);
+  sources=await getSources();assert.equal(sources.find(x=>x.id===a.id).unreadCount,1);assert.equal(sources.find(x=>x.id===b.id).unreadCount,1);
+  assert.equal((await result(await call(n,'mark-read',{id:a.id,eventIds:[older[0].event_id]}),200)).marked,1);
+  n.local.prepare('UPDATE receiver_events SET received_at=? WHERE source_id=?').run(Date.now()-8*86400000,a.id);
+  assert.equal((await feed(n,a.id)).length,0);assert.equal((await getSources()).find(x=>x.id===a.id).unreadCount,0);assert.equal((await feed(n,b.id)).length,1);
+ }finally{n.close();}
+});

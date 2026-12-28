@@ -479,7 +479,7 @@ dialog::backdrop{background:#0005}
 @media(max-width:330px){.settings-row{gap:9px;padding-inline:11px;font-size:15px}.settings-value{font-size:12px}.settings-row:not(:last-child)::after{left:50px}}
 
 /* Floating glass navigation, with room for the iPhone home indicator. */
-:root{--svyaz-ui-version:svyaz-1-9-208;--nav-glass:rgba(255,255,255,.83);--nav-edge:rgba(28,43,60,.13);--nav-active:rgba(51,139,215,.13);--nav-shadow:0 5px 18px rgba(28,43,60,.08)}
+:root{--svyaz-ui-version:svyaz-1-9-209;--nav-glass:rgba(255,255,255,.83);--nav-edge:rgba(28,43,60,.13);--nav-active:rgba(51,139,215,.13);--nav-shadow:0 5px 18px rgba(28,43,60,.08)}
 :root[data-theme="dark"]{--nav-glass:rgba(33,34,38,.89);--nav-edge:rgba(255,255,255,.17);--nav-active:rgba(94,164,234,.22);--nav-shadow:0 5px 18px rgba(0,0,0,.24)}
 #sidebar>footer{border-top:0;background:transparent;padding:5px 16px 4px}
 /* One porcelain capsule; real navigation buttons and labels, no individual rims. */
@@ -911,7 +911,7 @@ video.record-preview-player{max-height:160px;width:auto;justify-self:center;aspe
 .receiver-sender-heading{display:flex;align-items:center;gap:10px;min-width:0}
 .receiver-sender-heading>strong{min-width:0;overflow-wrap:anywhere}
 .receiver-sender-avatar{width:36px;height:36px;min-width:36px;flex:0 0 36px;font-size:15px;font-weight:700}
-.receiver-source-avatar{font-size:11px;font-weight:700}
+.receiver-source-avatar,#sidebar #contacts>.receiver-source-row>.contact-main>.receiver-source-avatar{font-size:11px;font-weight:700;background:var(--selected);color:var(--muted)}
 /* Optional private Office artifact previews. No active embedded content. */
 .ai-office-preview{max-height:45vh;overflow:auto;border:1px solid var(--line,#ddd);border-radius:12px;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 .ai-office-preview table{border-collapse:collapse;white-space:pre-wrap}
@@ -1063,7 +1063,7 @@ video.record-preview-player{max-height:160px;width:auto;justify-self:center;aspe
 .receiver-feed-filters label{display:grid;gap:3px;min-width:0}
 .receiver-feed-filters select{width:100%;min-width:0}
 .receiver-priority{font-weight:700;color:var(--blue,#246899)}
-.receiver-unread{align-self:flex-start;background:var(--blue-soft,#e5f1fa);border-radius:999px;padding:2px 8px;font-size:.8rem;font-weight:600}
+.receiver-unread{align-self:center;flex:0 0 auto;min-width:24px;min-height:24px;display:grid;place-items:center;background:var(--button-bg);color:var(--button-ink);border-radius:999px;padding:2px 8px;font-size:.8rem;font-weight:650}
 
 
 /* Private AI attachment preview (gated by the server). */
@@ -1697,6 +1697,34 @@ html[data-round-input="pointer"] :is(button,a[href],[role="button"],[role="link"
 #messages .direct-group-invite>strong{display:flex;align-items:center;gap:9px;font-weight:550;font-size:15px}
 #messages .direct-group-invite>p{color:var(--muted);font-size:13px;line-height:1.35}
 #messages .direct-group-invite>button{min-height:44px;font-size:14px;width:100%;white-space:normal}
+/* Read-only API source chat: the same native sheet/docked conversation structure,
+   no peer composer, voice/call control, provider prompt, or external link. */
+#modal.detail-sheet:has(.receiver-chat-screen)[open]{width:min(580px,calc(100% - 24px));height:min(760px,92dvh);max-height:92dvh;overflow:hidden}
+#modal.detail-sheet:has(.receiver-chat-screen) #modal-body{display:flex;flex:1;min-height:0;padding:0;overflow:hidden;background:var(--bg)}
+.receiver-chat-screen{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;width:100%;overflow:hidden}
+#modal.receiver-chat-modal .modal-head{grid-template-columns:36px minmax(0,1fr);gap:8px}
+#modal.receiver-chat-modal #modal-title{position:absolute;width:1px;height:1px;clip-path:inset(50%);white-space:nowrap}
+#modal.receiver-chat-modal #group-chat-heading{grid-column:2;grid-row:1;min-width:0}
+#modal.receiver-chat-modal #close{grid-column:1;grid-row:1}
+.receiver-chat-heading{display:flex;align-items:center;gap:7px;min-width:0}
+.receiver-chat-heading .avatar{flex:0 0 38px;width:38px;height:38px}
+.receiver-chat-description{display:grid;min-width:0;flex:1;text-align:left;gap:2px}
+.receiver-chat-description strong,.receiver-chat-description small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.receiver-chat-description small{font-size:11px;color:var(--muted)}
+#modal .receiver-head-action{width:44px;min-width:44px;height:44px;min-height:44px;padding:6px;display:grid;place-items:center;background:transparent;color:var(--text);border:0;border-radius:50%}
+#modal .receiver-head-action:focus-visible{outline:2px solid var(--link);outline-offset:1px}
+#modal .receiver-head-action:disabled{opacity:.5}
+.receiver-chat-note{display:block;flex:none;margin:0;padding:5px 14px;color:var(--muted);overflow-wrap:anywhere}
+.receiver-chat-note:empty{display:none}
+.receiver-chat-history{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:12px max(14px,5%) max(14px,env(safe-area-inset-bottom,0px));overscroll-behavior:contain}
+.receiver-chat-event{flex:none;min-width:0;max-width:min(100%,720px);align-self:flex-start;padding:12px 14px;border-radius:20px 20px 20px 7px;background:var(--incoming);display:grid;gap:7px;overflow-wrap:anywhere}
+.receiver-chat-event p{margin:0;white-space:pre-wrap;color:var(--text)}
+.receiver-chat-event small{text-align:right;color:var(--muted)}
+.receiver-chat-event.receiver-event-unread{border-inline-start:3px solid var(--link)}
+#modal .receiver-chat-history>button{min-height:44px;flex:none}
+@media(max-width:680px){#modal.detail-sheet:has(.receiver-chat-screen)[open]{position:fixed;inset:var(--app-vtop,0px) 0 auto;margin:0;width:100%;height:var(--app-vh,100dvh);max-width:none;max-height:none;border:0;border-radius:0;box-shadow:none}}
+#app>#modal.desktop-chat-docked:has(.receiver-chat-screen)[open]{width:100%;height:100%;max-width:none;max-height:none}
+
 /* Entry pages use the same local mascot and action materials as authenticated
    screens. Keep their native forms, labels, input semantics and callbacks. */
 .login{
