@@ -41,7 +41,7 @@ async function same(a,b) {if(typeof a!=='string'||typeof b!=='string'||a.length>
 async function payload(r,maxBytes=24000){if(!(r.headers.get('content-type')||'').includes('application/json'))throw Error('Неверный формат');const reader=r.body?.getReader();if(!reader)throw Error('Нет данных');let parts=[],length=0;while(true){const {done,value}=await reader.read();if(done)break;length+=value.length;if(length>maxBytes){await reader.cancel();throw Error('Слишком большой запрос');}parts.push(value);}const all=new Uint8Array(length);let off=0;for(const p of parts){all.set(p,off);off+=p.length;}const result=JSON.parse(new TextDecoder().decode(all));if(!result||typeof result!=='object'||Array.isArray(result))throw Error('Неверный запрос');return result;}
 // Optional edge limiter. No attacker-controlled rate rows are ever written to D1.
 // IP identifies a source bucket, not a user or federation peer; never use XFF/from.
-const FEDERATION_PATHS=new Set(['/federation/message','/federation/read','/federation/profile','/federation/e2ee-key','/federation/e2ee-ready','/federation/accept','/federation/pair-check','/federation/reconnect','/federation/reconnect-verify','/federation/call','/federation/media-capabilities','/federation/media-start','/federation/media-part','/federation/media-finish','/federation/group-invite-receipt']);
+const FEDERATION_PATHS=new Set(['/federation/message','/federation/read','/federation/profile','/federation/e2ee-key','/federation/e2ee-ready','/federation/accept','/federation/pair-check','/federation/reconnect','/federation/reconnect-verify','/federation/call','/federation/media-capabilities','/federation/media-start','/federation/media-part','/federation/media-finish','/federation/group-invite-receipt','/federation/media-forward-capabilities','/federation/media-forward-start','/federation/media-forward-part','/federation/media-forward-finish']);
 const rateEnabled=env=>env.RATE_LIMIT_MVP_ENABLED==='1'&&typeof env.RATE_LIMIT_MVP_KEY==='string'&&env.RATE_LIMIT_MVP_KEY.length>=32&&env.RATE_LIMIT_MVP_KEY.length<=512;
 function directEdgeIdentity(r){
  // Same-zone x-real-ip can change and cross-zone Worker requests share a fixed IP.
@@ -80,7 +80,7 @@ function requestBounds(r,max,type){
 async function federationPreflight(r,env,url){
  if(!FEDERATION_PATHS.has(url.pathname))return err('Не найдено',404);
  if(!validSecret(bearer(r)))return err('Нет доступа',403);
- const part=url.pathname==='/federation/media-part';
+ const part=['/federation/media-part','/federation/media-forward-part'].includes(url.pathname);
  const bounds=requestBounds(r,part?MEDIA_PART:24000,part?'application/octet-stream':'application/json');if(bounds)return bounds;
  // This budget only protects indexed auth lookups from direct edge traffic.
  // Worker traffic cannot safely share a source bucket; authenticate it first.
@@ -92,8 +92,8 @@ function federationShape(path,b){
  if(path==='/federation/message'&&(!validId(b.messageId)||typeof b.text!=='string'||!b.text.length||b.text.length>23000))return err('Неверное сообщение',403);
  if(path==='/federation/call'&&!validCall(b))return err('Неверный звонок',403);
  if(path==='/federation/read'&&(!Array.isArray(b.receipts)||!b.receipts.length||b.receipts.length>100))return err('Неверные подтверждения прочтения',403);
- if((path==='/federation/media-start'||path==='/federation/media-finish')&&!validId(b.messageId))return err('Неверное вложение');
- if(path==='/federation/media-start'&&!mediaMeta(b))return err('Неверный файл или размер (до 4 МБ)');
+ if((['/federation/media-start','/federation/media-finish','/federation/media-forward-start','/federation/media-forward-finish'].includes(path))&&!validId(b.messageId))return err('Неверное вложение');
+ if(['/federation/media-start','/federation/media-forward-start'].includes(path)&&!mediaMeta(b))return err('Неверный файл или размер (до 4 МБ)');
  return null;
 }
 const contactRate=(env,id,path)=>rateGate(env,path.startsWith('/federation/media-')?'FED_MEDIA_RATE':'FED_CONTACT_RATE',id);
@@ -953,17 +953,108 @@ const mediaMeta=b=>typeof b.name==='string'&&b.name.length<=240&&Number.isSafeIn
 async function mediaBlocked(db,contact){if(await first(db,'SELECT id FROM contacts WHERE id=? AND archived=1',contact))return true;if(typeof mediaMustStayBlocked==='function')return await mediaMustStayBlocked(db,contact);const t=await first(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='e2ee_keys'");return t?!!(await first(db,'SELECT secure FROM e2ee_keys WHERE contact=?',contact))?.secure:false;}
 const mediaSecureError=()=>err('Защищённый чат: вложения пока нельзя отправлять без сквозного шифрования',409);
 async function mediaBody(r,max){if(!(r.headers.get('content-type')||'').toLowerCase().startsWith('application/octet-stream'))throw Error('Неверный формат вложения');const reader=r.body?.getReader();if(!reader)throw Error('Нет данных');const arr=new Uint8Array(max);let off=0;try{while(true){const {done,value}=await reader.read();if(done)break;if(off+value.length>max){await reader.cancel();throw Error('Слишком большой фрагмент');}arr.set(value,off);off+=value.length;}}finally{reader.releaseLock();}if(off!==max)throw Error('Неполный фрагмент');return arr;}
-async function mediaRemotePart(contact,origin,id,part,data){if(!safePeer(contact.peer))throw Error('Неверный адрес');const q=new URLSearchParams({id:contact.id,from:origin,messageId:id,part:String(part)});const res=await fetch(contact.peer+'/federation/media-part?'+q,{method:'POST',headers:{'content-type':'application/octet-stream','authorization':'Bearer '+contact.secret},body:data,redirect:'error',signal:AbortSignal.timeout(15000)});if(!res.ok)throw Error('Другой сервер не принял фрагмент ('+res.status+')');return res.json();}
+async function mediaRemotePart(contact,origin,id,part,data,forward=false){if(!safePeer(contact.peer))throw Error('Неверный адрес');const q=new URLSearchParams({id:contact.id,from:origin,messageId:id,part:String(part)});const res=await fetch(contact.peer+(forward?'/federation/media-forward-part?':'/federation/media-part?')+q,{method:'POST',headers:{'content-type':'application/octet-stream','authorization':'Bearer '+contact.secret},body:data,redirect:'error',signal:AbortSignal.timeout(15000)});if(!res.ok)throw Error('Другой сервер не принял фрагмент ('+res.status+')');return res.json();}
 async function mediaBegin(db,contact,id,direction,meta){const prior=await first(db,'SELECT * FROM media_items WHERE contact=? AND id=?',contact,id);if(prior){if(prior.direction!==direction||prior.name!==meta.name||prior.mime!==meta.mime||prior.size!==meta.size||prior.digest!==meta.digest)return null;return prior;}if(await first(db,'SELECT id FROM messages WHERE contact=? AND id=?',contact,id))return null;await run(db,"INSERT OR IGNORE INTO media_items(contact,id,direction,name,mime,size,digest,created) SELECT ?,?,?,?,?,?,?,? WHERE (SELECT COALESCE(sum(size),0) FROM media_items)+?<=? AND (SELECT COALESCE(sum(size),0) FROM media_items WHERE contact=?)+?<=? AND EXISTS(SELECT 1 FROM contacts WHERE id=? AND archived=0) AND NOT EXISTS(SELECT 1 FROM e2ee_keys WHERE contact=? AND secure=1) AND NOT EXISTS(SELECT 1 FROM deleted_message_ids WHERE contact=? AND id=?)",contact,id,direction,meta.name,meta.mime,meta.size,meta.digest,Date.now(),meta.size,MEDIA_TOTAL,contact,meta.size,MEDIA_PER_CONTACT,contact,contact,contact,id);const m=await first(db,'SELECT * FROM media_items WHERE contact=? AND id=?',contact,id);if(!m||m.direction!==direction||m.name!==meta.name||m.mime!==meta.mime||m.size!==meta.size||m.digest!==meta.digest)return null;return m;}
 async function mediaParts(db,m){return (await rows(db,'SELECT part FROM media_parts WHERE contact=? AND id=? ORDER BY part',m.contact,m.id)).map(x=>x.part);}
-async function mediaPutPart(r,db,m,n){if(!Number.isSafeInteger(n)||n<0||n>=mediaPartCount(m))return err('Неверный номер фрагмента');let clear;try{clear=await mediaBody(r,mediaPartSize(m,n));}catch{return err('Неверный размер или формат фрагмента',400);}const digest=await mediaHash(clear);if(await mediaBlocked(db,m.contact))return mediaSecureError();const prior=await first(db,'SELECT digest FROM media_parts WHERE contact=? AND id=? AND part=?',m.contact,m.id,n);if(prior)return prior.digest===digest?json({ok:true}):err('Фрагмент уже другой',409);if(m.complete)return err('Вложение уже завершено',409);await run(db,'INSERT OR IGNORE INTO media_parts(contact,id,part,digest,data) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM media_items WHERE contact=? AND id=? AND complete=0) AND EXISTS(SELECT 1 FROM contacts WHERE id=? AND archived=0) AND NOT EXISTS(SELECT 1 FROM e2ee_keys WHERE contact=? AND secure=1)',m.contact,m.id,n,digest,clear.buffer,m.contact,m.id,m.contact,m.contact);const fresh=await first(db,'SELECT digest FROM media_parts WHERE contact=? AND id=? AND part=?',m.contact,m.id,n);return fresh?.digest===digest?json({ok:true}):err('Не удалось сохранить фрагмент',409);}
+async function mediaPutPart(r,db,m,n,strict=null){if(!Number.isSafeInteger(n)||n<0||n>=mediaPartCount(m))return err('Неверный номер фрагмента');let clear;try{clear=await mediaBody(r,mediaPartSize(m,n));}catch{return err('Неверный размер или формат фрагмента',400);}const digest=await mediaHash(clear);if(await mediaBlocked(db,m.contact)||strict&&!await mediaInboundCurrent(db,m,strict))return mediaSecureError();const prior=await first(db,'SELECT digest FROM media_parts WHERE contact=? AND id=? AND part=?',m.contact,m.id,n);if(prior)return prior.digest===digest?json({ok:true}):err('Фрагмент уже другой',409);if(m.complete)return err('Вложение уже завершено',409);await run(db,'INSERT OR IGNORE INTO media_parts(contact,id,part,digest,data) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM media_items WHERE contact=? AND id=? AND complete=0) AND EXISTS(SELECT 1 FROM contacts WHERE id=? AND archived=0) AND NOT EXISTS(SELECT 1 FROM e2ee_keys WHERE contact=? AND secure=1)'+(strict?' AND '+mediaInboundGuard:''),m.contact,m.id,n,digest,clear.buffer,m.contact,m.id,m.contact,m.contact,...(strict?mediaInboundArgs(m,strict):[]));const fresh=await first(db,'SELECT digest FROM media_parts WHERE contact=? AND id=? AND part=?',m.contact,m.id,n);return fresh?.digest===digest?json({ok:true}):err('Не удалось сохранить фрагмент',409);}
 async function mediaAssemble(db,m){const chunks=await rows(db,'SELECT part,data FROM media_parts WHERE contact=? AND id=? ORDER BY part',m.contact,m.id);if(chunks.length!==mediaPartCount(m))return null;const result=new Uint8Array(m.size);let offset=0;for(let i=0;i<chunks.length;i++){const data=bytes(chunks[i].data);if(chunks[i].part!==i||data.length!==mediaPartSize(m,i))return null;result.set(data,offset);offset+=data.length;}if(offset!==m.size||await mediaHash(result)!==m.digest)return null;return result;}
-async function mediaFinalize(db,m){if(m.complete)return {complete:true,inserted:false};if(!await mediaAssemble(db,m)||await mediaBlocked(db,m.contact))return {complete:false,inserted:false};const label=mediaLabel(m);
- const results=await db.batch([db.prepare('INSERT OR IGNORE INTO messages(contact,id,direction,body,created,delivered) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM media_items WHERE contact=? AND id=? AND complete=0) AND EXISTS(SELECT 1 FROM contacts WHERE id=? AND archived=0) AND NOT EXISTS(SELECT 1 FROM e2ee_keys WHERE contact=? AND secure=1)').bind(m.contact,m.id,m.direction,label,Date.now(),m.direction==='in'?1:0,m.contact,m.id,m.contact,m.contact),db.prepare('UPDATE media_items SET complete=1 WHERE contact=? AND id=? AND EXISTS(SELECT 1 FROM messages WHERE contact=? AND id=? AND direction=? AND body=?) AND EXISTS(SELECT 1 FROM contacts WHERE id=? AND archived=0) AND NOT EXISTS(SELECT 1 FROM e2ee_keys WHERE contact=? AND secure=1)').bind(m.contact,m.id,m.contact,m.id,m.direction,label,m.contact,m.contact)]);
+async function mediaFinalize(db,m,strict=null){if(strict&&!await mediaInboundCurrent(db,m,strict))return {complete:false,inserted:false};if(m.complete)return {complete:true,inserted:false};const clear=await mediaAssemble(db,m);if(!clear||strict&&mediaForwardMime(m.mime,clear)!==m.mime||await mediaBlocked(db,m.contact)||strict&&!await mediaInboundCurrent(db,m,strict))return {complete:false,inserted:false};const label=mediaLabel(m);
+ const results=await db.batch([db.prepare('INSERT OR IGNORE INTO messages(contact,id,direction,body,created,delivered) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM media_items WHERE contact=? AND id=? AND complete=0) AND EXISTS(SELECT 1 FROM contacts WHERE id=? AND archived=0) AND NOT EXISTS(SELECT 1 FROM e2ee_keys WHERE contact=? AND secure=1)'+(strict?' AND '+mediaInboundGuard:'')).bind(m.contact,m.id,m.direction,label,Date.now(),m.direction==='in'?1:0,m.contact,m.id,m.contact,m.contact,...(strict?mediaInboundArgs(m,strict):[])),db.prepare('UPDATE media_items SET complete=1 WHERE contact=? AND id=? AND EXISTS(SELECT 1 FROM messages WHERE contact=? AND id=? AND direction=? AND body=?) AND EXISTS(SELECT 1 FROM contacts WHERE id=? AND archived=0) AND NOT EXISTS(SELECT 1 FROM e2ee_keys WHERE contact=? AND secure=1)'+(strict?' AND '+mediaInboundGuard:'')).bind(m.contact,m.id,m.contact,m.id,m.direction,label,m.contact,m.contact,...(strict?mediaInboundArgs(m,strict):[]))]);
  const fresh=await first(db,'SELECT complete FROM media_items WHERE contact=? AND id=?',m.contact,m.id);const inserted=(results[0].meta?.changes??results[0].changes)>0;return {complete:!!fresh?.complete,inserted};}
-async function deliverMedia(db,contact,m,origin){try{if(await mediaBlocked(db,contact.id))return false;const common={id:contact.id,from:origin,messageId:m.id};const ready=await remote(contact.peer,'/federation/media-start',contact.secret,{...common,...mediaInfo(m)});if(ready.complete){await run(db,'UPDATE messages SET delivered=1 WHERE contact=? AND id=?',contact.id,m.id);return true;}if(!Array.isArray(ready.parts)||ready.parts.some(n=>!Number.isSafeInteger(n)||n<0||n>=mediaPartCount(m)))return false;const missing=[];for(let i=0;i<mediaPartCount(m);i++)if(!ready.parts.includes(i))missing.push(i);
- for(let offset=0;offset<missing.length;offset+=3){if(await mediaBlocked(db,contact.id))return false;const group=missing.slice(offset,offset+3);await Promise.all(group.map(async part=>{const row=await first(db,'SELECT data FROM media_parts WHERE contact=? AND id=? AND part=?',m.contact,m.id,part);if(!row)throw Error('Фрагмент отсутствует');await mediaRemotePart(contact,origin,m.id,part,bytes(row.data));}));}
- if(await mediaBlocked(db,contact.id))return false;const done=await remote(contact.peer,'/federation/media-finish',contact.secret,common);if(!done.complete)return false;await run(db,'UPDATE messages SET delivered=1 WHERE contact=? AND id=?',contact.id,m.id);return true;}catch{return false;}}
+const mediaForwardPairSQL="SELECT c.* FROM contacts c WHERE c.id=? AND c.peer=? AND c.archived=0 AND NOT EXISTS(SELECT 1 FROM e2ee_keys k WHERE k.contact=c.id AND (k.secure=1 OR k.local_public IS NOT NULL OR k.remote_public IS NOT NULL)) AND NOT EXISTS(SELECT 1 FROM contact_agent_checks a WHERE a.contact=c.id AND a.peer=c.peer AND a.marked=1)";
+const mediaForwardPairHash=secret=>mediaHash(encoder.encode(secret));
+async function mediaForwardReceipt(db,contact,id){try{return await first(db,'SELECT * FROM media_forward_receipts WHERE contact=? AND id=?',contact,id);}catch(e){if(/no such table: (?:main\.)?media_forward_receipts/i.test(String(e)))return null;throw e;}}
+async function mediaInboundReceipt(db,contact,id){try{return await first(db,'SELECT * FROM media_forward_inbound WHERE contact=? AND id=?',contact,id);}catch(e){if(/no such table: (?:main\.)?media_forward_inbound/i.test(String(e)))return null;throw e;}}
+const mediaInboundGuard="EXISTS("+mediaForwardPairSQL+" AND c.secret=?) AND EXISTS(SELECT 1 FROM media_forward_inbound f WHERE f.contact=? AND f.id=? AND f.peer=? AND f.pair_hash=?)";
+const mediaInboundArgs=(m,c)=>[c.id,c.peer,c.secret,m.contact,m.id,c.peer,c.forwardPairHash];
+async function mediaInboundCurrent(db,m,c){const pair=await first(db,mediaForwardPairSQL,c.id,c.peer),receipt=await mediaInboundReceipt(db,m.contact,m.id);return pair?.secret===c.secret&&receipt?.peer===c.peer&&receipt.pair_hash===c.forwardPairHash;}
+async function mediaForwardInboundReady(db,c){
+ if(!await first(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='media_forward_inbound'")||!await first(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='contact_agent_checks'"))return null;
+ const pair=await first(db,mediaForwardPairSQL,c.id,c.peer);return pair?.secret===c.secret?{...c,forwardPairHash:await mediaForwardPairHash(c.secret)}:null;
+}
+async function mediaForwardInboundBegin(db,c,id,meta){
+ const prior=await first(db,'SELECT * FROM media_items WHERE contact=? AND id=?',c.id,id);
+ if(prior)return prior.direction==='in'&&prior.name===meta.name&&prior.mime===meta.mime&&prior.size===meta.size&&prior.digest===meta.digest&&await mediaInboundCurrent(db,prior,c)?prior:null;
+ const stage=-Number(BigInt('0x'+token(6))),guard="EXISTS("+mediaForwardPairSQL+" AND c.secret=?)",pair=[c.id,c.peer,c.secret],own="EXISTS(SELECT 1 FROM media_items a WHERE a.contact=? AND a.id=? AND a.created=? AND a.complete=0 AND a.direction='in')",ownArgs=[c.id,id,stage];
+ await db.batch([
+  db.prepare("INSERT INTO media_items(contact,id,direction,name,mime,size,digest,created) SELECT ?,?,'in',?,?,?,?,? WHERE "+guard+" AND NOT EXISTS(SELECT 1 FROM messages WHERE contact=? AND id=?) AND NOT EXISTS(SELECT 1 FROM deleted_message_ids WHERE contact=? AND id=?) AND (SELECT COALESCE(sum(size),0) FROM media_items)+?<=? AND (SELECT COALESCE(sum(size),0) FROM media_items WHERE contact=?)+?<=? AND NOT EXISTS(SELECT 1 FROM media_items WHERE contact=? AND id=?)").bind(c.id,id,meta.name,meta.mime,meta.size,meta.digest,stage,...pair,c.id,id,c.id,id,meta.size,MEDIA_TOTAL,c.id,meta.size,MEDIA_PER_CONTACT,c.id,id),
+  db.prepare("INSERT OR IGNORE INTO media_forward_inbound(contact,id,peer,pair_hash) SELECT ?,?,?,? WHERE "+own+" AND "+guard).bind(c.id,id,c.peer,c.forwardPairHash,...ownArgs,...pair),
+  db.prepare("UPDATE media_items SET created=? WHERE contact=? AND id=? AND "+own+" AND EXISTS(SELECT 1 FROM media_forward_inbound WHERE contact=? AND id=? AND peer=? AND pair_hash=?)").bind(Date.now(),c.id,id,...ownArgs,c.id,id,c.peer,c.forwardPairHash)
+ ]);
+ const m=await first(db,'SELECT * FROM media_items WHERE contact=? AND id=?',c.id,id);return m&&m.direction==='in'&&m.name===meta.name&&m.mime===meta.mime&&m.size===meta.size&&m.digest===meta.digest&&await mediaInboundCurrent(db,m,c)?m:null;
+}
+async function mediaDeliveryBlocked(db,contact,m){
+ if(await mediaBlocked(db,contact.id))return true;
+ const receipt=await mediaForwardReceipt(db,contact.id,m.id);if(!receipt)return false; // legacy media unchanged
+ const a=await first(db,mediaForwardPairSQL,receipt.source,receipt.source_peer),b=await first(db,mediaForwardPairSQL,contact.id,receipt.target_peer);
+ return !a||!b||b.peer!==contact.peer||b.secret!==contact.secret||await mediaForwardPairHash(a.secret)!==receipt.source_pair_hash||await mediaForwardPairHash(b.secret)!==receipt.target_pair_hash;
+}
+async function deliverMedia(db,contact,m,origin){try{if(await mediaDeliveryBlocked(db,contact,m))return false;const forwarded=!!await mediaForwardReceipt(db,contact.id,m.id),prefix=forwarded?'/federation/media-forward-':'/federation/media-';if(forwarded){const cap=await remote(contact.peer,prefix+'capabilities',contact.secret,{id:contact.id,from:origin});if(cap?.forwardMedia!==1||await mediaDeliveryBlocked(db,contact,m))return false;}const common={id:contact.id,from:origin,messageId:m.id};const ready=await remote(contact.peer,prefix+'start',contact.secret,{...common,...mediaInfo(m)});if(ready.complete){await run(db,'UPDATE messages SET delivered=1 WHERE contact=? AND id=?',contact.id,m.id);return true;}if(!Array.isArray(ready.parts)||ready.parts.some(n=>!Number.isSafeInteger(n)||n<0||n>=mediaPartCount(m)))return false;const missing=[];for(let i=0;i<mediaPartCount(m);i++)if(!ready.parts.includes(i))missing.push(i);
+ for(let offset=0;offset<missing.length;offset+=3){if(await mediaDeliveryBlocked(db,contact,m))return false;const group=missing.slice(offset,offset+3);await Promise.all(group.map(async part=>{const row=await first(db,'SELECT data FROM media_parts WHERE contact=? AND id=? AND part=?',m.contact,m.id,part);if(!row)throw Error('Фрагмент отсутствует');await mediaRemotePart(contact,origin,m.id,part,bytes(row.data),forwarded);}));}
+ if(await mediaDeliveryBlocked(db,contact,m))return false;const done=await remote(contact.peer,prefix+'finish',contact.secret,common);if(!done.complete)return false;await run(db,'UPDATE messages SET delivered=1 WHERE contact=? AND id=?',contact.id,m.id);return true;}catch{return false;}}
+function mediaForwardMime(declared,data){
+ const m=mediaMime(declared),b=data instanceof Uint8Array?data:new Uint8Array(data),ascii=(off,len)=>String.fromCharCode(...b.subarray(off,off+len)),magic=(...v)=>v.every((x,i)=>b[i]===x);
+ let matches=false;
+ if(m==='image/jpeg')matches=magic(255,216,255);
+ else if(m==='image/png')matches=magic(137,80,78,71,13,10,26,10);
+ else if(m==='image/gif')matches=['GIF87a','GIF89a'].includes(ascii(0,6));
+ else if(m==='image/webp')matches=ascii(0,4)==='RIFF'&&ascii(8,4)==='WEBP';
+ else if(m==='video/mp4'||m==='audio/mp4'){
+  // ISO BMFF container only; codec support is still determined by the browser. Do not relabel HEIF/AVIF photos.
+  const imageBrands=new Set(['heic','heix','hevc','hevx','heim','heis','hevm','hevs','mif1','msf1','avif','avis']);
+  const size=b.length>=4?new DataView(b.buffer,b.byteOffset,b.byteLength).getUint32(0):0;
+  matches=b.length>=12&&ascii(4,4)==='ftyp'&&size>=16&&!imageBrands.has(ascii(8,4));
+  if(matches)for(let i=16;i+4<=Math.min(size,b.length);i+=4)if(imageBrands.has(ascii(i,4)))matches=false;
+ }else if(m==='video/webm'||m==='audio/webm')matches=magic(26,69,223,163)&&ascii(0,Math.min(b.length,128)).includes('webm');
+ else if(m==='audio/ogg')matches=ascii(0,4)==='OggS';
+ else if(m==='audio/wav')matches=ascii(0,4)==='RIFF'&&ascii(8,4)==='WAVE';
+ else if(m==='audio/mpeg')matches=ascii(0,3)==='ID3'||(b[0]===255&&(b[1]&224)===224);
+ return matches?m:'application/octet-stream';
+}
+// Explicit owner-only forwarding from an already stored ordinary attachment.
+// No browser/peer URL lookup, no foreign secrets, no attachment re-upload.
+// Copying chunks and publishing the new local message are one D1 batch.
+async function mediaOwnerForward(r,env,url,ctx){
+ const db=env.DB,b=await payload(r,4096),allowed=['source','sourcePeer','sourceId','contact','peer','id','size','digest','mime','name','confirm'];
+ if(Object.keys(b).some(k=>!allowed.includes(k))||b.confirm!==true||!validId(b.source)||!validId(b.sourceId)||!validId(b.contact)||!validId(b.id)||b.source===b.contact||!safePeer(b.sourcePeer)||!safePeer(b.peer)||b.sourcePeer===b.peer||b.peer===url.origin)return err('Неверная пересылка',400);
+ const meta=mediaMeta(b);if(!meta||meta.name!==b.name||meta.mime!==b.mime)return err('Неверный файл',400);
+ const sqlPair=mediaForwardPairSQL;
+ if(!await first(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='media_forward_receipts'"))return err('Сначала обновите сервер',503);
+ let source,target;
+ try{source=await first(db,sqlPair,b.source,b.sourcePeer);target=await first(db,sqlPair,b.contact,b.peer);}catch(e){if(/no such table/i.test(String(e)))return err('Сначала обновите сервер',503);throw e;}
+ if(!source||!target||!validSecret(source.secret)||!validSecret(target.secret))return err('Контакт или защита изменились',409);
+ const item=await first(db,"SELECT i.* FROM media_items i JOIN messages m ON m.contact=i.contact AND m.id=i.id AND m.direction=i.direction WHERE i.contact=? AND i.id=? AND i.complete=1 AND (m.direction='in' OR m.delivered=1)",b.source,b.sourceId);
+ const sameMeta=m=>m&&m.name===meta.name&&m.mime===meta.mime&&m.size===meta.size&&m.digest===meta.digest;
+ const data=sameMeta(item)?await mediaAssemble(db,item):null;
+ if(!data||mediaForwardMime(meta.mime,data)!==meta.mime)return err('Файл недоступен или повреждён',409);
+ const sourceHash=await mediaForwardPairHash(source.secret),targetHash=await mediaForwardPairHash(target.secret),previous=await first(db,'SELECT * FROM media_items WHERE contact=? AND id=?',b.contact,b.id);
+ const matchesReceipt=v=>v&&v.source===source.id&&v.source_id===b.sourceId&&v.source_peer===source.peer&&v.target_peer===target.peer&&v.source_pair_hash===sourceHash&&v.target_pair_hash===targetHash;
+ if(previous&&(!previous.complete||previous.direction!=='out'||!sameMeta(previous)||!matchesReceipt(await mediaForwardReceipt(db,target.id,b.id))))return err('Конфликт файла',409);
+ const pairsCurrent=async()=>{const a=await first(db,sqlPair,b.source,b.sourcePeer),c=await first(db,sqlPair,b.contact,b.peer);return a?.secret===source.secret&&c?.secret===target.secret;};
+ if(!previous){
+  let cap;try{cap=await remote(target.peer,'/federation/media-forward-capabilities',target.secret,{id:target.id,from:url.origin});}catch{return err('Собеседник должен поддерживать вложения и быть доступен',409);}
+  if(cap?.forwardMedia!==1||!await pairsCurrent())return err('Контакт или защита изменились',409);
+  // All conditions are rechecked inside the first write. The subsequent
+  // statements only act on the exact incomplete media row inserted in this
+  // transaction. No incomplete pre-existing row is accepted.
+  const stamp=Date.now(),stage=-Number(BigInt('0x'+token(6))),guard="EXISTS("+sqlPair+" AND c.secret=?) AND EXISTS("+sqlPair+" AND c.secret=?)",args=[source.id,source.peer,source.secret,target.id,target.peer,target.secret];
+  const own="EXISTS(SELECT 1 FROM media_items t WHERE t.contact=? AND t.id=? AND t.direction='out' AND t.complete=0 AND t.created=? AND t.digest=?)",ownArgs=[target.id,b.id,stage,meta.digest];
+  const exactSource="EXISTS(SELECT 1 FROM media_items i JOIN messages m ON m.contact=i.contact AND m.id=i.id AND m.direction=i.direction WHERE i.contact=? AND i.id=? AND i.complete=1 AND i.name=? AND i.mime=? AND i.size=? AND i.digest=? AND (m.direction='in' OR m.delivered=1))";
+  await db.batch([
+   db.prepare("INSERT INTO media_items(contact,id,direction,name,mime,size,digest,created) SELECT ?,?,'out',?,?,?,?,? WHERE "+guard+" AND "+exactSource+" AND NOT EXISTS(SELECT 1 FROM messages WHERE contact=? AND id=?) AND NOT EXISTS(SELECT 1 FROM deleted_message_ids WHERE contact=? AND id=?) AND (SELECT COALESCE(sum(size),0) FROM media_items)+?<=? AND (SELECT COALESCE(sum(size),0) FROM media_items WHERE contact=?)+?<=? AND NOT EXISTS(SELECT 1 FROM media_items WHERE contact=? AND id=?)").bind(target.id,b.id,meta.name,meta.mime,meta.size,meta.digest,stage,...args,source.id,b.sourceId,meta.name,meta.mime,meta.size,meta.digest,target.id,b.id,target.id,b.id,meta.size,MEDIA_TOTAL,target.id,meta.size,MEDIA_PER_CONTACT,target.id,b.id),
+   db.prepare("INSERT OR IGNORE INTO media_parts(contact,id,part,digest,data) SELECT ?,?,part,digest,data FROM media_parts WHERE contact=? AND id=? AND "+own+" AND "+guard).bind(target.id,b.id,source.id,b.sourceId,...ownArgs,...args),
+   db.prepare("INSERT OR IGNORE INTO messages(contact,id,direction,body,created,delivered) SELECT ?,?,'out',?,?,0 WHERE "+own+" AND "+guard+" AND (SELECT count(*) FROM media_parts WHERE contact=? AND id=?)=?").bind(target.id,b.id,mediaLabel(meta),stamp,...ownArgs,...args,target.id,b.id,mediaPartCount(meta)),
+   db.prepare("INSERT OR IGNORE INTO media_forward_receipts(contact,id,source,source_id,source_peer,target_peer,source_pair_hash,target_pair_hash) SELECT ?,?,?,?,?,?,?,? WHERE "+own+" AND "+guard+" AND EXISTS(SELECT 1 FROM messages WHERE contact=? AND id=? AND direction='out' AND body=?)").bind(target.id,b.id,source.id,b.sourceId,source.peer,target.peer,sourceHash,targetHash,...ownArgs,...args,target.id,b.id,mediaLabel(meta)),
+   db.prepare("UPDATE media_items SET complete=1,created=? WHERE contact=? AND id=? AND "+own+" AND "+guard+" AND EXISTS(SELECT 1 FROM media_forward_receipts WHERE contact=? AND id=?) AND EXISTS(SELECT 1 FROM messages WHERE contact=? AND id=? AND direction='out' AND body=?)").bind(stamp,target.id,b.id,...ownArgs,...args,target.id,b.id,target.id,b.id,mediaLabel(meta))
+  ]);
+ }
+ const saved=await first(db,"SELECT * FROM media_items WHERE contact=? AND id=? AND direction='out' AND complete=1",target.id,b.id);
+ if(!sameMeta(saved)||!matchesReceipt(await mediaForwardReceipt(db,target.id,b.id))||!await mediaAssemble(db,saved))return err('Пересылка не сохранена: лимит, контакт или файл изменились',409);
+ if(!await pairsCurrent())return json({complete:true,delivered:false});
+ const msg=await first(db,'SELECT delivered FROM messages WHERE contact=? AND id=?',target.id,b.id);if(msg?.delivered)return json({complete:true,delivered:true});
+ const work=deliverMedia(db,target,saved,url.origin);if(ctx?.waitUntil){ctx.waitUntil(work);return json({complete:true,delivered:false});}
+ return json({complete:true,delivered:await work});
+}
 async function mediaNotify(db,origin,ctx,contact){const work=notifyPush(db,origin,contact).catch(()=>{});if(ctx?.waitUntil)ctx.waitUntil(work);else await work;}
 async function isDeletedIncoming(db,contact,id){return !!await first(db,'SELECT 1 FROM deleted_message_ids WHERE contact=? AND id=?',contact,id);}
 async function mediaFederatedPart(r,env,url){
@@ -972,12 +1063,16 @@ async function mediaFederatedPart(r,env,url){
  if(!Number.isSafeInteger(n)||n<0||n>=Math.ceil(MEDIA_LIMIT/MEDIA_PART))return err('Неверный номер фрагмента');
  const c=await first(db,'SELECT * FROM contacts WHERE id=?',contact);if(!c||c.archived||c.peer!==peer||!await same(c.secret,bearer(r)))return err('Нет доступа',403);
  const limited=await contactRate(env,c.id,url.pathname);if(limited)return limited;
+ const forward=url.pathname==='/federation/media-forward-part',strict=forward?await mediaForwardInboundReady(db,c):null;if(forward&&!strict)return mediaSecureError();
  if(await isDeletedIncoming(db,c.id,id))return json({ok:true});
  if(await mediaBlocked(db,c.id))return mediaSecureError();
  const m=await first(db,"SELECT * FROM media_items WHERE contact=? AND id=? AND direction='in'",contact,id);
- const result=m?await mediaPutPart(r,db,m,n):err('Вложение не начато',404);
+ const receipt=await mediaInboundReceipt(db,c.id,id);
+ if(!!receipt!==forward)return err('Несовместимая пересылка',409);
+ if(forward&&(!m||!await mediaInboundCurrent(db,m,strict)))return mediaSecureError();
+ const result=m?await mediaPutPart(r,db,m,n,strict):err('Вложение не начато',404);
  // Cleanup may have run while a part was being hashed or stored.
- if(!result.ok&&await isDeletedIncoming(db,c.id,id))return json({ok:true});
+ if(!result.ok&&await isDeletedIncoming(db,c.id,id)&&(!forward||await mediaForwardInboundReady(db,c)))return json({ok:true});
  return result;
 }
 async function mediaOwnerPart(r,env,url){const db=env.DB,q=url.searchParams,contact=q.get('contact'),id=q.get('id'),n=Number(q.get('part'));if(!validId(contact)||!validId(id)||!q.has('part'))return err('Неверное вложение');if(await first(db,'SELECT id FROM contacts WHERE id=? AND archived=1',contact))return err('Это архивное подключение',409);if(await mediaBlocked(db,contact))return mediaSecureError();const m=await first(db,"SELECT * FROM media_items WHERE contact=? AND id=? AND direction='out'",contact,id);return m?await mediaPutPart(r,db,m,n):err('Вложение не начато',404);}
@@ -1286,9 +1381,25 @@ async function federation(r,env,url,ctx){const db=env.DB;let b;try{b=await paylo
  }
  if(url.pathname.startsWith('/federation/media-')){
   if(c.peer!==peer)return err('Нет доступа',403);
+  if(url.pathname==='/federation/media-forward-capabilities'){const strict=await mediaForwardInboundReady(db,c);return strict?json({forwardMedia:1,maxBytes:MEDIA_LIMIT}):mediaSecureError();}
+  if(url.pathname==='/federation/media-forward-start'||url.pathname==='/federation/media-forward-finish'){
+   if(!validId(b.messageId))return err('Неверное вложение');
+   const strict=await mediaForwardInboundReady(db,c);if(!strict)return mediaSecureError();
+   if(await isDeletedIncoming(db,c.id,b.messageId))return json({complete:true,parts:[]});
+   if(url.pathname.endsWith('-start')){
+    const meta=mediaMeta(b);if(!meta)return err('Неверный файл');
+    const m=await mediaForwardInboundBegin(db,strict,b.messageId,meta);
+    return m?json({complete:!!m.complete,parts:await mediaParts(db,m)}):err('Лимит хранилища или защита изменились',409);
+   }
+   const m=await first(db,"SELECT * FROM media_items WHERE contact=? AND id=? AND direction='in'",c.id,b.messageId);
+   if(!m||!await mediaInboundCurrent(db,m,strict))return mediaSecureError();
+   const result=await mediaFinalize(db,m,strict);if(!result.complete)return err('Вложение неполное или защита изменились',409);
+   if(result.inserted)await mediaNotify(db,url.origin,ctx,c.id);return json({complete:true});
+  }
   if(url.pathname==='/federation/media-capabilities')return await mediaBlocked(db,c.id)?mediaSecureError():json({media:1,maxBytes:MEDIA_LIMIT});
   if(!validId(b.messageId))return err('Неверное вложение');
   if(url.pathname==='/federation/media-start'){
+   if(await mediaInboundReceipt(db,c.id,b.messageId))return err('Несовместимая пересылка',409);
    const meta=mediaMeta(b);if(!meta)return err('Неверный файл или размер (до 4 МБ)');
    if(await isDeletedIncoming(db,c.id,b.messageId))return json({complete:true,parts:[]});
    if(await mediaBlocked(db,c.id))return mediaSecureError();
@@ -1298,6 +1409,7 @@ async function federation(r,env,url,ctx){const db=env.DB;let b;try{b=await paylo
    return json({complete:!!m.complete,parts:await mediaParts(db,m)});
   }
   if(url.pathname==='/federation/media-finish'){
+   if(await mediaInboundReceipt(db,c.id,b.messageId))return err('Несовместимая пересылка',409);
    if(await isDeletedIncoming(db,c.id,b.messageId))return json({complete:true});
    if(await mediaBlocked(db,c.id))return mediaSecureError();
    const m=await first(db,"SELECT * FROM media_items WHERE contact=? AND id=? AND direction='in'",c.id,b.messageId);
@@ -2147,7 +2259,7 @@ export default {async scheduled(_event,env,ctx){if(receiverEnabled(env)&&Number.
  if(!p.startsWith('/api/')&&!p.startsWith('/federation/')){const res=await env.ASSETS.fetch(r);const h=new Headers(res.headers);for(const [k,v] of Object.entries(baseHeaders))h.set(k,v);return new Response(res.body,{status:res.status,headers:h});}
  if(p.startsWith('/federation/group-media/'))return await gmRecordingRoute(r,env,url,true);
  if(p.startsWith('/federation/groups/'))return await gmFederation(r,env,url);
- if(p.startsWith('/federation/')){if(r.method!=='POST')return err('Метод не поддерживается',405);const limited=await federationPreflight(r,env,url);if(limited)return limited;return p==='/federation/media-part'?await mediaFederatedPart(r,env,url):await federation(r,env,url,ctx);}
+ if(p.startsWith('/federation/')){if(r.method!=='POST')return err('Метод не поддерживается',405);const limited=await federationPreflight(r,env,url);if(limited)return limited;return ['/federation/media-part','/federation/media-forward-part'].includes(p)?await mediaFederatedPart(r,env,url):await federation(r,env,url,ctx);}
  if(typeof env.OWNER_KEY!=='string'||env.OWNER_KEY.length<24||env.OWNER_KEY==='REPLACE_WITH_YOUR_OWN_RANDOM_KEY')return err('Установите секрет OWNER_KEY в Cloudflare (минимум 24 символа)',503);
  if(!await same(bearer(r),env.OWNER_KEY)){const limited=await rateGate(env,'LOGIN_FAILURE_RATE',directEdgeIdentity(r));return limited||err('Неверный личный ключ',401);}
  if(p==='/api/grok-access')return await checkGrokAccess(r,env,url);
@@ -2158,6 +2270,7 @@ export default {async scheduled(_event,env,ctx){if(receiverEnabled(env)&&Number.
  if(p.startsWith('/api/group-ai/'))return await groupAiOwner(r,env,url,{json,err,first,rows,run,payload,config:aiDialogConfig,validModel:(p,m)=>p==='gpt'?gptModels.has(m):otherProvider(p)&&otherAgentModels[p].includes(m),openKey:openGptKey,validKey:(p,s)=>p==='gpt'?validGptKey(s):validOtherAgentKey(p,s),redact:redactAgentText,call:callConfiguredAgent});
  if(p.startsWith('/api/group-media/'))return await gmRecordingRoute(r,env,url);
  if(p.startsWith('/api/groups/'))return await gmOwner(r,env,url);
+ if(r.method==='POST'&&p==='/api/media-forward')return await mediaOwnerForward(r,env,url,ctx);
  if(r.method==='POST'&&p==='/api/media-part')return await mediaOwnerPart(r,env,url);
  if(r.method==='GET'&&p==='/api/media')return await mediaOwnerGet(db,url.searchParams.get('contact'),url.searchParams.get('id'));
  if(r.method==='GET'&&p==='/api/update'){const local=await env.ASSETS.fetch(new Request(url.origin+'/release.json'));const current=(await local.json()).version;try{const upstream=await fetch('https://raw.githubusercontent.com/platezhi/personal-messenger/main/public/release.json',{redirect:'error',signal:AbortSignal.timeout(7000)});if(!upstream.ok)throw Error('upstream');const body=await upstream.text();if(body.length>4096)throw Error('large');const latest=JSON.parse(body);if(typeof latest.version!=='string'||!/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(latest.version)||!Array.isArray(latest.notes))throw Error('bad');return json({current,latest:latest.version,notes:latest.notes.filter(n=>typeof n==='string').slice(0,8).map(n=>n.slice(0,180))});}catch{return json({current,latest:null,notes:[]});}}

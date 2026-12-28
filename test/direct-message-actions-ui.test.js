@@ -31,7 +31,7 @@ function fixture(options={}){
   id:()=>String(++messageId).padStart(32,'0'),currentChatTag:id=>JSON.stringify([ctx.contacts.find(c=>c.id===id)?.peer,ctx.contacts.find(c=>c.id===id)?.e2ee_secure]),prepareE2eeText:async(id,mid,text)=>options.prepare?options.prepare(id,mid,text):text,
   setComposerText:text=>{elements.message.value=text;events.push(['draft',text]);},select(contact){ctx.active=contact.id;elements.message.value=drafts.get(contact.id)?.text||'';events.push(['select',contact.id]);},
   setTimeout:(fn)=>{timers.set(++seq,fn);return seq;},clearTimeout:id=>timers.delete(id),toast:text=>toasts.push(text),
-  navigator:{clipboard:{writeText:async text=>events.push(['copy',text])},...options.navigator},api:async(path,body)=>{requests.push({path,body});if(path==='send')return options.send?options.send(body):{delivered:true};return {ok:true,scope:'local',editedAt:123};},chatCache:new Map(),chatFetches:new Map(),renderMessages(){events.push('render');},refresh:async()=>events.push('refresh')
+  navigator:{clipboard:{writeText:async text=>events.push(['copy',text])},...options.navigator},api:async(path,body)=>{requests.push({path,body});if(path==='send')return options.send?options.send(body):{delivered:true};if(path==='media-forward')return options.mediaForward?options.mediaForward(body):{complete:true,delivered:true};return {ok:true,scope:'local',editedAt:123};},validMediaDescriptor:m=>Number.isSafeInteger(m.media?.size)&&m.media.size>0&&m.media.size<=4194304&&/^[a-f0-9]{64}$/.test(m.media.digest),mediaTitle:()=> 'Фото',safeMediaName:n=>n,mediaSize:n=>n+' bytes',chatCache:new Map(),chatFetches:new Map(),renderMessages(){events.push('render');},refresh:async()=>events.push('refresh')
  });
  vm.runInContext(source+'\nglobalThis.actions={install:installDirectMessageActions,context:messageActionContext,open:openDirectMessageActions,close:closeDirectMessageActions,forward:openMessageForwardText};',ctx);
  elements.composer.onsubmit=async e=>{if(e.forwardGuard.current()&&await e.forwardGuard.protection()&&e.forwardGuard.current()){requests.push({path:'send',body:{contact:ctx.active,text:elements.message.value},ordinary:true,mediaCaption:e.mediaCaption});elements.message.value='';}};
@@ -180,4 +180,21 @@ test('multi confirmation and retry refuse changed source or target pin, never al
  f.pin(true);f.pinTarget('b',false);await f.button('Повторить незавершённое').onclick();assert.equal(f.requests.length,1);
  f.pin(false);f.pinTarget('c',true);await f.button('Повторить незавершённое').onclick();assert.deepEqual(f.requests.map(r=>r.body.contact),['c','b']);
  f.pinTarget('c',false);await f.button('Повторить незавершённое').onclick();assert.deepEqual(f.requests.at(-1).body,stable);assert.equal(f.ctx.active,'a');
+});
+
+const fixtureMedia={name:'synthetic.png',mime:'image/png',size:700000,digest:'a'.repeat(64)};
+test('actual attachment bubble menu and existing recipient picker require explicit confirmation; no composer or AI send, preserve drafts',async()=>{
+ const f=fixture({draft:'source draft',targetDraft:'target draft',message:{body:'[Фото: synthetic.png]',media:fixtureMedia}});
+ f.open();assert.ok(f.labels().includes('Переслать'));await f.button('Переслать').onclick();
+ f.button('B').onclick();f.button('Выбрать').onclick();assert.equal(f.elements['modal-title'].textContent,'Переслать вложение');assert.equal(f.requests.length,0);
+ await f.button('Отправить').onclick();assert.equal(f.requests.length,1);assert.equal(f.requests[0].path,'media-forward');assert.deepEqual(JSON.parse(JSON.stringify(f.requests[0].body)),{source:'a',sourcePeer:'https://a.fixture',sourceId:'m',contact:'b',peer:'https://b.fixture',id:'00000000000000000000000000000001',...fixtureMedia,confirm:true});
+ assert.equal(f.ctx.active,'a');assert.equal(f.elements.message.value,'source draft');assert.equal(f.drafts.get('b').text,'target draft');
+});
+test('attachment confirmation and ambiguous retry freshly block source or recipient pin; same stable ID after lost ACK, no auto-send',async()=>{
+ let count=0;const f=fixture({message:{media:fixtureMedia},mediaForward:async()=>{if(++count===1)throw Error('lost ACK');return {complete:true,delivered:true};}});
+ f.open();await f.button('Переслать').onclick();f.button('B').onclick();f.button('Выбрать').onclick();
+ f.pinTarget('b',true);await f.button('Отправить').onclick();assert.equal(f.requests.length,0);f.pinTarget('b',false);
+ await f.button('Повторить незавершённое').onclick();assert.equal(f.requests.length,1);
+ f.pin(true);await f.button('Повторить незавершённое').onclick();assert.equal(f.requests.length,1);f.pin(false);
+ await f.button('Повторить незавершённое').onclick();assert.equal(f.requests.length,2);assert.equal(f.requests[0].body.id,f.requests[1].body.id);
 });
