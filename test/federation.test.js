@@ -327,11 +327,12 @@ test('app and invitation inherit an explicit Cyrillic-capable sans-serif without
  assert.doesNotMatch(viewport,/user-scalable\s*=\s*no|maximum-scale\s*=\s*1(?:[,"]|$)/i);
 });
 
-test('welcome and empty chats use embedded 3D cloud; small logo stays SVG',()=>{
+test('welcome and empty chats reuse supplied artwork; personal avatar remains unchanged',()=>{
  const css=readFileSync(new URL('../public/style.css',import.meta.url),'utf8');
- const b=css.match(/--mascot-3d:url\(data:image\/webp;base64,([A-Za-z0-9+/=]+)\)/);
- assert.ok(b);const data=Buffer.from(b[1],'base64');assert.equal(data.subarray(0,4).toString(),'RIFF');assert.equal(data.subarray(8,12).toString(),'WEBP');assert.ok(data.length<60000);
- assert.match(css,/\.logo\.invite-cloud,\.empty \.logo\.big\.brand-cloud\{background-image:var\(--mascot-3d\)/);
- assert.match(css,/\.logo\.invite-cloud \.brand-cloud-svg,\.empty \.logo\.big\.brand-cloud \.brand-cloud-svg\{visibility:hidden/);
- assert.doesNotMatch(css,/profile-logo[^{}]*\{[^}]*--mascot-3d/);
+ const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ assert.match(css,/\.logo\.invite-cloud,\.empty \.logo\.big\.brand-cloud\{background:none/);
+ assert.match(app,/brandCloudElement\('logo invite-cloud'\)/);
+ assert.match(app,/empty\.append\(brandCloudElement\(\)/);
+ assert.match(app,/if\(ownAvatarPresent\)\{mark\.classList\.remove\('brand-cloud'\);paintAvatar\(mark/);
+ assert.doesNotMatch(css,/--mascot-3d|brand-cloud-svg/);
 });

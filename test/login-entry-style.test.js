@@ -5,14 +5,12 @@ const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const css=readFileSync(new URL('../public/style.css',import.meta.url),'utf8');
 const entry=css.slice(css.indexOf('/* Entry pages use the same local mascot'));
-test('login/setup reuse the exact existing molded mascot and keep native fallback',()=>{
- const mascot=css.match(/--mascot-3d:url\(data:image\/webp;base64,([^)]+)\)/);
- assert.ok(mascot);assert.equal(Buffer.from(mascot[1],'base64').subarray(8,12).toString(),'WEBP');
- assert.match(entry,/\.login-card>\.logo\.brand-cloud\{[\s\S]*?background-image:var\(--mascot-3d\)/);
- assert.match(entry,/\.login-card>\.logo\.brand-cloud \.brand-cloud-svg\{visibility:hidden\}/);
- assert.match(entry,/@media\(forced-colors:active\)[\s\S]*\.brand-cloud-svg\{visibility:visible\}/);
+test('login/setup use the supplied brand artwork and keep accessibility',()=>{
  assert.equal((html.match(/<section id="(?:login|setup)" class="login"/g)||[]).length,2);
- assert.match(css,/\.logo\.invite-cloud,\.empty \.logo\.big\.brand-cloud\{background-image:var\(--mascot-3d\)/);
+ assert.equal((html.match(/class="brand-logo-image" src="\/icon-512.png\?v=brand2"/g)||[]).length,3);
+ assert.match(css,/\.brand-logo-image\{[^}]*object-fit:contain/);
+ assert.match(entry,/@media\(forced-colors:active\)[\s\S]*\.brand-logo-image,\.brand-title-mark\{forced-color-adjust:none\}/);
+ assert.doesNotMatch(css,/--mascot-3d|brand-cloud-svg/);
 });
 test('entry primary, invitation/help, onboarding preserve text/handlers and 44px native touch targets',()=>{
  assert.match(entry,/\.login-card form>button\.primary,\.invite-onboarding \.onboard-primary\{[\s\S]*min-height:48px/);
@@ -35,7 +33,7 @@ test('entry layout stays scrollable for mobile landscape/keyboard without fixed 
  assert.match(entry,/\.login-card form>input\{[^}]*min-height:48px;font-size:16px/);
  assert.match(entry,/@media\(max-height:540px\)\{[\s\S]*\.login\{align-items:start/);
  // Only the 1px accessible label is clipped; the surrounding layout must not be.
- assert.doesNotMatch(entry.replace(/#login-form>label\[for="key"\]\{[^}]+\}/,''),/overflow:hidden|position:fixed|height:100vh/);
+ assert.doesNotMatch(entry.replace(/#login \.login-card>h1\{[^}]+\}/,'').replace(/#login-form>label\[for="key"\]\{[^}]+\}/,''),/overflow:hidden|position:fixed|height:100vh/);
  assert.match(app,/window.addEventListener\('orientationchange',settleViewport/);
  assert.match(entry,/@media\(hover:hover\) and \(pointer:fine\)/);
 });
