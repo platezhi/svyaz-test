@@ -1,5 +1,5 @@
 import {createUiGlyph,markUiAvatarInitial,preloadUiAvatarAtlas,UI_NAV_RECESS,UI_ASSET_FILES} from './ui-assets.js?v=12';
-import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.209-receiver1';
+import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.210-status1';
 void preloadUiAvatarAtlas(document.documentElement);
 /* composer-clay-preload */
 (function preloadComposerClay(){
@@ -3453,7 +3453,7 @@ function invitationEntry(beforeLogin=false){const field=node('input');field.plac
 $('new-compose').onclick=openHomePlus;$('connect').onclick=()=>invitationEntry();$('home-search-input').oninput=filterHomeContacts;$('home-search').onsubmit=e=>{e.preventDefault();filterHomeContacts();};$('clear-search').onclick=clearHomeSearch;$('chat-search-toggle').onclick=toggleChatSearch;$('e2ee-toggle').onclick=()=>void showE2EE();$('chat-search-input').oninput=()=>scheduleChatSearch();$('chat-search-bar').onsubmit=e=>{e.preventDefault();scheduleChatSearch(true);};$('chat-search-close').onclick=()=>{clearChatSearch();void markRead();};$('notification-button').onclick=showNotifications;
 function repoName(raw){const v=raw.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');return /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(v)?v:null;}
 function newerVersion(latest,current){const a=latest.split('.').map(Number),b=current.split('.').map(Number);for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]>b[i];}return false;}
-const CLIENT_VERSION='1.9.209';
+const CLIENT_VERSION='1.9.210';
 // The worker can deploy JS and CSS on different edges momentarily; never rely on an old cached stylesheet.
 let matchingStyleLoad=null;
 function hasMatchingStyles(){try{return getComputedStyle(document.documentElement).getPropertyValue('--svyaz-ui-version').trim()==='svyaz-'+CLIENT_VERSION.replace(/\./g,'-');}catch{return false;}}
@@ -3500,7 +3500,7 @@ async function checkUpdates(){
 }
 // Settings uses the existing actions, with grouped native-style rows rather than large buttons.
 function settingsIcon(name,size=19){
- if(typeof createUiGlyph==='function'){const glyph=createUiGlyph(name==='lock'?'action.lock':'settings.'+name,size);if(glyph)return glyph;}
+ if(typeof createUiGlyph==='function'){const glyph=createUiGlyph(name==='lock'?'action.lock':name==='screen-share'?'gallery.share':name==='conference'?'action.video':'settings.'+name,size);if(glyph)return glyph;}
  const paths={
   profile:'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 21v-2a8 8 0 0 1 16 0v2',
   ai:'M12 2 14.4 9.6 22 12 14.4 14.4 12 22 9.6 14.4 2 12 9.6 9.6 12 2Z M19 3v4M17 5h4',
@@ -3518,7 +3518,7 @@ function settingsIcon(name,size=19){
  };
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
  for(const [k,v] of Object.entries({width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.9','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(k,String(v));
- path.setAttribute('d',paths[name]||paths.info);svg.append(path);return svg;
+ path.setAttribute('d',paths[name]||(name==='screen-share'?paths.install:paths.info));svg.append(path);return svg;
 }
 // Two standalone molded silhouettes missing from the supplied sheet. Their
 // inline gradient and lighting are local; the ordinary outline remains for
@@ -3976,6 +3976,15 @@ function showCapabilities(){
  modal(uiText('Возможности'),page);
 }
 
+// Status-only entry points. These screens never request capture/media permissions,
+// open a room, enroll contacts, send signaling, or claim native remote control.
+function showDevelopmentFeature(kind){
+ const details=kind==='screen'?['Поделиться экраном','Планируем показывать выбранную вкладку или экран собеседнику после твоего согласия. Управление компьютером другого человека не входит в эту функцию.']:kind==='conference'?['Видеоконференция','Планируем групповые аудио- и видеовстречи в браузере. Конференции в рабочей версии ещё не запускаются.']:null;
+ if(!details)return;
+ const card=node('div',undefined,'sheet-card');card.append(node('span',uiText('В разработке'),'capability-status capability-planned'),node('p',uiText(details[1])),node('p',uiText('Функция находится в разработке и тестировании. Запуск пока недоступен.'),'sheet-note'),node('small',uiText('Никакие разрешения на экран, микрофон или камеру не запрашиваются.'),'sheet-note'));
+ modal(uiText(details[0]),card);
+}
+
 function showSettings(){
  // A slow network or Safari CSS serialization must never prevent entry to settings.
  void ensureCurrentStyles().catch(()=>{});
@@ -3993,6 +4002,10 @@ function showSettings(){
   settingsGroup(
    settingsRow(uiText('Уведомления'),'bell','coral',showNotifications),
    settingsRow(uiText('Оформление'),'theme','sky',showThemeSettings,themeLabel)
+  ),
+  settingsGroup(
+   settingsRow(uiText('Поделиться экраном'),'screen-share','sky',()=>showDevelopmentFeature('screen'),uiText('В разработке')),
+   settingsRow(uiText('Видеоконференция'),'conference','purple',()=>showDevelopmentFeature('conference'),uiText('В разработке'))
   ),
   settingsGroup(
    settingsRow(uiText('Память и очистка'),'storage','sky',showStorageSettings),
