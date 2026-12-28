@@ -8,14 +8,14 @@ const contactsCode=app.slice(app.indexOf('function contactConnections('),app.ind
 const a={id:'a'.repeat(32),name:'Первый',peer:'https://synthetic.invalid',avatar_present:0},b={id:'b'.repeat(32),name:'Второй',peer:'https://archived.invalid',archived:1},c={id:'c'.repeat(32),name:'Ожидает'},d={id:'d'.repeat(32),name:'Другой',peer:'https://other.invalid'};
 const base={contact:a.id,direction:'in',mode:'audio',created:1700000000000,signaled_at:1700000000000,answered_at:null,connected_at:null,ended_at:null,connected_ms:null,outcome:null};
 const row=(n,extra={})=>({...base,callId:n.toString(16).padStart(32,'0'),...extra});
-function el(tag,text,cl){return {tag,textContent:text??'',cl,hidden:false,children:[],attrs:{},scrollTop:0,value:'',append(...x){this.children.push(...x);},replaceChildren(...x){this.children=x;},setAttribute(k,v){this.attrs[k]=String(v);}}}
+function el(tag,text,cl){const classes=new Set(),styles={};return {tag,textContent:text??'',cl,hidden:false,children:[],attrs:{},scrollTop:0,value:'',isConnected:true,classList:{toggle:(k,v)=>v?classes.add(k):classes.delete(k),contains:k=>classes.has(k)},style:{setProperty:(k,v)=>styles[k]=v},styles,append(...x){this.children.push(...x);x.forEach(e=>e.isConnected=true);},replaceChildren(...x){this.children.forEach(e=>e.isConnected=false);this.children=x;},setAttribute(k,v){this.attrs[k]=String(v);},focus(){this.focused=true;}}}
 function harness(rows=[]){
  let screen,requests=[],dials=[],toasts=[],closed=0,queryHook=null;
  const contacts=[a,b,c,d,{...a,id:'e'.repeat(32),name:'Дубликат',archived:1}].map(x=>({...x}));
- const elements=Object.fromEntries(['call-history-list','home-search-input','call-history-all','call-history-missed','call-history-clear','modal','modal-title'].map(id=>[id,el('div')]));
+ const elements=Object.fromEntries(['call-history-list','home-search-input','call-history-all','call-history-missed','modal','modal-title'].map(id=>[id,el('div')]));
  const btn=(t,fn,cl)=>Object.assign(el('button',t,cl),{onclick:fn});
  const modal=(title,...children)=>{elements.modal.open=true;elements['modal-title'].textContent=title;screen={title,children};};
- const api=async(path,body)=>{requests.push({path,body});if(path==='call-history-clear'){rows=[];return {ok:true};}if(queryHook)return queryHook();return {calls:rows};};
+ const api=async(path,body)=>{requests.push({path,body});if(path==='call-history-delete'){const before=rows.length;rows=rows.filter(r=>!(r.contact===body.contact&&r.callId===body.callId&&r.created===body.created));return {ok:true,deleted:rows.length!==before};}if(queryHook)return queryHook();return {calls:rows};};
  const client=new Function('$','node','btn','modal','api','contacts','paintAvatar','uiIcon','startCall','currentCall','toast','closeModal','homeSection','key','me','syncTransition','syncSession','document',contactsCode+code+'\nreturn {refreshCallHistory,renderCallHistory,setCallHistoryFilter,callHistoryLabel,showNewCall,resetCallHistory,setSection:v=>homeSection=v,setSession:v=>{key=v;syncSession++;},setCurrent:v=>currentCall=v};')(
   k=>elements[k],el,btn,modal,api,contacts,()=>{},(icon)=>el('svg',icon),(...args)=>dials.push(args),null,t=>toasts.push(t),()=>{closed++;elements.modal.open=false;},'calls','owner','owner',false,0,{hidden:false});
  return {client,elements,requests,dials,toasts,screen:()=>screen,closed:()=>closed,setHook:v=>queryHook=v,contacts};
@@ -45,12 +45,29 @@ test('new call selection requires explicit type, filters pending/archived, and t
  await h.screen().children[0].children[0].onclick();assert.equal(h.screen().title,'Тип звонка');assert.equal(h.dials.length,1);
  h.contacts.find(x=>x.id===d.id).archived=1;await h.screen().children.find(n=>n.cl==='deep-call-choices').children.find(n=>n.attrs['aria-label']==='Аудиозвонок').onclick();assert.equal(h.dials.length,1);assert.match(h.toasts.at(-1),/недоступен/);
 });
-test('clearing is explicit and only history API used; old session/invisible section never loads another owner',async()=>{
- const h=harness([row(1)]);await h.client.refreshCallHistory(true);
- h.elements['call-history-clear'].onclick();assert.equal(h.screen().title,'Очистить журнал звонков?');assert.equal(h.requests.filter(r=>r.path==='call-history-clear').length,0);
- await h.screen().children.find(n=>n.textContent==='Очистить').onclick();assert.deepEqual(h.requests.filter(r=>r.path==='call-history-clear'),[{path:'call-history-clear',body:{confirm:true}}]);
- assert.equal(h.closed(),1);assert.equal(buttons(h).length,0);h.client.setSection('chats');const count=h.requests.length;await h.client.refreshCallHistory(true);assert.equal(h.requests.length,count);
+test('explicit single delete, swipe threshold, vertical/cancel/opposite and stale session never act on another row',async()=>{
+ const one=row(1),two=row(2),h=harness([one,two]);await h.client.refreshCallHistory(true);
+ const list=h.elements['call-history-list'],[r1,r2]=list.children,deleteOf=r=>r.children[2],toggleOf=r=>r.children[1];
+ const e=(x,y,extra={})=>({pointerId:1,pointerType:'touch',isPrimary:true,button:0,clientX:x,clientY:y,cancelable:true,preventDefault(){this.prevented=true;},...extra});
+ const swipe=(r,x,y,dx,dy,kind='onpointerup')=>{r.onpointerdown(e(x,y));const move=e(x+dx,y+dy);r.onpointermove(move);r[kind](e(x+dx,y+dy));return move;};
+ assert.equal(deleteOf(r1).hidden,true);assert.equal(deleteOf(r2).hidden,true);
+ assert.equal(swipe(r1,150,100,-8,85).prevented,undefined);assert.equal(deleteOf(r1).hidden,true);
+ swipe(r1,150,100,-25,0);assert.equal(deleteOf(r1).hidden,true);assert.equal(h.requests.filter(x=>x.path==='call-history-delete').length,0);
+ swipe(r1,150,100,-90,0,'onpointercancel');assert.equal(deleteOf(r1).hidden,true);
+ r1.onpointerdown(e(150,100));r1.onpointermove(e(120,100));r1.onlostpointercapture(e(120,100,{target:r1.children[0]}));r1.onpointermove(e(60,100));r1.onpointerup(e(60,100));assert.equal(deleteOf(r1).hidden,false);assert.equal(toggleOf(r1).attrs['aria-expanded'],'true');assert.equal(deleteOf(r2).hidden,true);
+ await r1.children[0].onclick();assert.equal(h.dials.length,0);assert.equal(h.screen(),undefined);
+ swipe(r1,40,100,85,0);assert.equal(deleteOf(r1).hidden,true);
+ await toggleOf(r1).onclick();assert.equal(deleteOf(r1).hidden,false);
+ await toggleOf(r2).onclick();assert.equal(deleteOf(r1).hidden,true);assert.equal(deleteOf(r2).hidden,false);
+ assert.equal(h.requests.filter(x=>x.path==='call-history-delete').length,0);
+ r2.onkeydown({key:'Escape',preventDefault(){}});assert.equal(deleteOf(r2).hidden,true);
+ r2.onkeydown({key:'Delete',preventDefault(){}});assert.equal(deleteOf(r2).hidden,false);assert.equal(deleteOf(r2).focused,true);assert.equal(h.requests.filter(x=>x.path==='call-history-delete').length,0);
+ await deleteOf(r2).onclick();assert.deepEqual(h.requests.filter(x=>x.path==='call-history-delete'),[{path:'call-history-delete',body:{contact:two.contact,callId:two.callId,created:two.created,confirm:true}}]);
+ assert.equal(buttons(h).length,1);assert.equal(h.dials.length,0);
+ const current=list.children[0];await toggleOf(current).onclick();h.client.setSession('other');await deleteOf(current).onclick();assert.equal(h.requests.filter(x=>x.path==='call-history-delete').length,1);
+ h.client.setSection('chats');const count=h.requests.length;await h.client.refreshCallHistory(true);assert.equal(h.requests.length,count);
  const other=harness([]);let release;other.setHook(()=>new Promise(r=>release=r));const pending=other.client.refreshCallHistory(true);other.client.setSession('other');other.client.resetCallHistory();release({calls:[row(1)]});await pending;other.client.renderCallHistory();assert.equal(buttons(other).length,0);
+ assert.doesNotMatch(html,/id="call-history-clear"/);assert.doesNotMatch(code,/call-history-clear/);
 });
 test('current groups gate and personal composer/compact contacts remain isolated from the Calls tab',()=>{
  const section=app.slice(app.indexOf('function setHomeSection('),app.indexOf('// Owner-only call history metadata.'));

@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
 import worker from '../src/worker.js';
 const migrationDir=new URL('../migrations/',import.meta.url),files=readdirSync(migrationDir).filter(f=>f.endsWith('.sql')).sort();
-const schema=(old=false)=>files.filter(f=>!old||!f.startsWith('0023_')).map(f=>readFileSync(new URL(f,migrationDir),'utf8')).join('\n');
+const schema=(old=false)=>files.filter(f=>!old||!/^00(?:23|47)_/.test(f)).map(f=>readFileSync(new URL(f,migrationDir),'utf8')).join('\n');
 const id=n=>n.toString(16).padStart(32,'0');
 function makeNode(label,old=false){
  const local=new DatabaseSync(':memory:');local.exec('PRAGMA foreign_keys=ON;'+schema(old));
@@ -29,6 +29,7 @@ test('owner-only journal: actual offer produces one row per peer, duplicate supp
  assert.deepEqual(await history(a),[]);assert.deepEqual(await history(b),[]);
  assert.equal((await call(a,'/api/call-history',undefined,'bad')).status,401);
  assert.equal((await call(a,'/api/call-history-clear',{confirm:true},'bad')).status,401);
+ assert.equal((await call(a,'/api/call-history-delete',{contact,callId:id(1),created:0,confirm:true},'bad')).status,401);
  assert.equal((await finish(a,contact,id(999))).status,404);
  await ok(await send(a,contact,c,'offer','video'));await ok(await send(a,contact,c,'offer','video'));
  const out=await find(a,c),incoming=await find(b,c);assert.equal(out.direction,'out');assert.equal(incoming.direction,'in');assert.equal(out.mode,'video');assert.equal(incoming.mode,'video');assert.ok(out.signaled_at);assert.equal(incoming.connected_ms,null);
@@ -65,7 +66,7 @@ test('duration is only explicit observed connected time, bounded, monotonic, not
  await ok(await finish(a,contact,c,null,500000));row=await find(a,c);assert.ok(row.connected_ms<=Date.now()-row.created);
  assert.equal((await finish(a,contact,c,'unanswered')).status,409);
 });
-test('migration is additive, does not reconstruct old pending signals or old history, clear preserves messages, usage, contact and signaling',async t=>{
+test('migration is additive, does not reconstruct old pending signals or old history, single delete preserves messages, usage, contact and signaling',async t=>{
  const {a,b,contact}=await pair(t,true),c=id(30);
  await ok(await send(a,contact,c,'offer')); // older schema still signals successfully
  const messages=await ok(await call(a,'/api/send',{contact,id:id(31),text:'history remains'}));assert.ok(messages.delivered);
@@ -74,8 +75,13 @@ test('migration is additive, does not reconstruct old pending signals or old his
  assert.deepEqual(await history(b),[]);assert.deepEqual(b.local.prepare('SELECT * FROM call_events').all(),oldEvents);
  assert.deepEqual(b.local.prepare('SELECT * FROM messages').all(),oldMessages);
  const next=id(32);await ok(await send(a,contact,next,'offer'));await ok(await call(b,'/api/call-usage',{contact,callId:next,month:new Date().toISOString().slice(0,7),bytes:100}));
- assert.equal((await call(b,'/api/call-history-clear',{})).status,400);assert.equal((await history(b)).length,1);
- await ok(await call(b,'/api/call-history-clear',{confirm:true}));assert.deepEqual(await history(b),[]);assert.equal(b.local.prepare('SELECT count(*) n FROM call_usage').get().n,1);
+ assert.equal((await call(b,'/api/call-history-clear',{confirm:true})).status,410);assert.equal((await history(b)).length,1);
+ const record=await find(b,next),payload={contact,callId:next,created:record.created,confirm:true};
+ assert.equal((await call(b,'/api/call-history-delete',payload)).status,409);assert.equal((await history(b)).length,1);
+ const migration=readFileSync(new URL('0047_call_history_deleted.sql',migrationDir),'utf8');b.local.exec(migration);b.local.exec(migration);
+ assert.equal((await history(b)).length,1);
+ assert.equal((await call(b,'/api/call-history-delete',{...payload,confirm:false})).status,400);
+ assert.deepEqual(await ok(await call(b,'/api/call-history-delete',payload)),{ok:true,deleted:true});assert.deepEqual(await history(b),[]);assert.equal(b.local.prepare('SELECT count(*) n FROM call_usage').get().n,1);
  assert.deepEqual(b.local.prepare('SELECT * FROM messages').all(),oldMessages);
  assert.equal(b.local.prepare('SELECT count(*) n FROM contacts').get().n,1);
  await ok(await send(a,contact,next,'offer'));assert.deepEqual(await history(b),[]);assert.equal((await finish(b,contact,next)).status,404);
@@ -86,4 +92,39 @@ test('physical retention limits history to 200 rows and 30 days; contact deletio
  for(let i=100;i<350;i++)insert.run(contact,id(i),Date.now()-i);insert.run(contact,id(999),Date.now()-31*86400000);
  assert.equal((await history(a)).length,200);assert.equal(a.local.prepare('SELECT count(*) n FROM call_history').get().n,200);assert.equal(await find(a,id(999)),undefined);
  await ok(await call(a,'/api/remove',{id:contact}));assert.deepEqual(await history(a),[]);
+});
+
+
+test('single deletion is exact and owner-local; duplicate ID other contact, stale created and outbound offer replay stay safe',async t=>{
+ const {a,b,contact}=await pair(t),c=id(405),other=id(406);
+ await ok(await send(a,contact,c,'offer'));const target=await find(a,c),remoteBefore=await find(b,c);
+ a.local.prepare('INSERT INTO contacts(id,secret,peer,name,created) VALUES(?,?,?,?,?)').run(other,'f'.repeat(64),'https://other.callhistory.workers.dev','Other',Date.now());
+ a.local.prepare("INSERT INTO call_history(contact,call_id,direction,mode,created) VALUES(?,?,'out','audio',?)").run(other,c,target.created);
+ const payload={contact,callId:c,created:target.created,confirm:true};
+ assert.equal((await call(a,'/api/call-history-delete',{...payload,all:true})).status,400);
+ assert.deepEqual(await ok(await call(a,'/api/call-history-delete',{...payload,created:target.created+1})),{ok:true,deleted:false});
+ assert.equal(a.local.prepare('SELECT count(*) n FROM call_history_deleted').get().n,0);
+ assert.deepEqual(await ok(await call(a,'/api/call-history-delete',payload)),{ok:true,deleted:true});
+ assert.deepEqual(await ok(await call(a,'/api/call-history-delete',payload)),{ok:true,deleted:false});
+ assert.equal((await history(a)).length,1);assert.equal((await history(a))[0].contact,other);assert.deepEqual(await find(b,c),remoteBefore);
+ await send(a,contact,c,'offer');assert.equal((await history(a)).filter(r=>r.contact===contact&&r.callId===c).length,0);
+ assert.equal((await finish(a,contact,c)).status,404);
+ const tombstone=a.local.prepare('SELECT * FROM call_history_deleted WHERE contact=? AND call_id=?').get(contact,c);
+ assert.deepEqual(Object.keys(tombstone),['contact','call_id','deleted_at']);assert.equal(tombstone.call_id,c);
+ assert.equal((await call(a,'/api/call-history-clear',{confirm:true})).status,410);assert.equal((await history(a)).length,1);
+});
+
+test('tombstones bounded at 2000 and retained 30 days without evicting recent records; expired receipt frees exact delete',async t=>{
+ const {a,contact}=await pair(t),c=id(5001);
+ await send(a,contact,c,'offer');const target=await find(a,c),now=Date.now();
+ const insert=a.local.prepare('INSERT INTO call_history_deleted(contact,call_id,deleted_at) VALUES(?,?,?)');
+ for(let i=1;i<=2000;i++)insert.run(contact,id(i),now);
+ const payload={contact,callId:c,created:target.created,confirm:true};
+ assert.equal((await call(a,'/api/call-history-delete',payload)).status,409);assert.ok(await find(a,c));assert.equal(a.local.prepare('SELECT count(*) n FROM call_history_deleted').get().n,2000);
+ a.local.prepare('UPDATE call_history_deleted SET deleted_at=? WHERE contact=? AND call_id=?').run(now-31*86400000,contact,id(1));
+ assert.deepEqual(await ok(await call(a,'/api/call-history-delete',payload)),{ok:true,deleted:true});
+ assert.equal(a.local.prepare('SELECT count(*) n FROM call_history_deleted').get().n,2000);assert.equal(a.local.prepare('SELECT count(*) n FROM call_history_deleted WHERE contact=? AND call_id=?').get(contact,id(2)).n,1);
+ a.local.prepare('UPDATE call_history_deleted SET deleted_at=? WHERE contact=? AND call_id=?').run(now-31*86400000,contact,c);
+ const pending=[];await worker.scheduled({scheduledTime:Math.floor(now/86400000)*86400000},a.env,{waitUntil:p=>pending.push(p)});await Promise.allSettled(pending);
+ assert.equal(a.local.prepare('SELECT count(*) n FROM call_history_deleted WHERE contact=? AND call_id=?').get(contact,c).n,0);
 });

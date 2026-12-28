@@ -1,5 +1,5 @@
 import {createUiGlyph,markUiAvatarInitial,preloadUiAvatarAtlas,UI_NAV_RECESS,UI_ASSET_FILES} from './ui-assets.js?v=12';
-import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.210-status1';
+import {initialLanguage,profileLanguage,saveLanguage,translateUi,translateServerError,translateAgentError,localeCode,staticShell} from './i18n.js?v=1.9.211-calls1';
 void preloadUiAvatarAtlas(document.documentElement);
 /* composer-clay-preload */
 (function preloadComposerClay(){
@@ -1415,6 +1415,7 @@ async function login(value){ordinaryResetDrafts();if(typeof resetLocalAiLogos===
 $('login-form').onsubmit=e=>{e.preventDefault();$('login-error').textContent='';login($('key').value.trim());};$('setup-form').onsubmit=async e=>{e.preventDefault();try{await api('profile',{name:$('name').value});await login(key);}catch(e){$('setup-error').textContent=e.message;}};
 function setHomeSection(section){
  homeSection=section==='contacts'?'contacts':section==='calls'?'calls':'chats';
+ if(homeSection!=='calls'&&typeof closeCallHistoryReveal==='function')closeCallHistoryReveal();
  if(homeSection!=='chats'&&$('modal')?.open&&[...($('modal-body')?.children||[])].some(x=>x.dataset?.receiverChatId))closeModal();
  const isChats=homeSection==='chats',isCalls=homeSection==='calls';
  aiDialogFilterBar();if(!isCalls&&aiDialogEntry)void aiDialogRefresh();if(isChats&&typeof refreshReceiverCatalog==='function')void refreshReceiverCatalog();if(isChats&&typeof refreshHomeGroups==='function'&&aiDialogFilter==='groups')void refreshHomeGroups();
@@ -1429,8 +1430,9 @@ function setHomeSection(section){
 $('nav-chats').onclick=()=>setHomeSection('chats');$('nav-contacts').onclick=()=>setHomeSection('contacts');$('nav-calls').onclick=()=>setHomeSection('calls');
 // Owner-only call history metadata. Fetch while this section is visible; do not
 // add another always-on polling loop or read signaling/SDP from the history UI.
-let callHistoryRows=[],callHistoryFilter='all',callHistoryLoaded=false,callHistoryLoading=false,callHistoryError=false,callHistoryChecked=0,callHistorySequence=0,callHistorySignature='';
-function resetCallHistory(){callHistorySequence++;callHistoryRows=[];callHistoryFilter='all';callHistoryLoaded=false;callHistoryLoading=false;callHistoryError=false;callHistoryChecked=0;callHistorySignature='';}
+let callHistoryRows=[],callHistoryFilter='all',callHistoryLoaded=false,callHistoryLoading=false,callHistoryError=false,callHistoryChecked=0,callHistorySequence=0,callHistorySignature='',callHistoryReveal=null;
+function closeCallHistoryReveal(){const old=callHistoryReveal;callHistoryReveal=null;old?.close();}
+function resetCallHistory(){closeCallHistoryReveal();callHistorySequence++;callHistoryRows=[];callHistoryFilter='all';callHistoryLoaded=false;callHistoryLoading=false;callHistoryError=false;callHistoryChecked=0;callHistorySignature='';}
 function missedHistoryCall(r){return r.direction==='in'&&r.outcome==='missed'&&!r.answered_at&&!r.connected_at;}
 function durationHistoryCall(ms){
  const seconds=Math.floor(ms/1000),h=Math.floor(seconds/3600),m=Math.floor(seconds/60)%60,s=seconds%60;
@@ -1476,35 +1478,78 @@ function showNewCall(){
  for(const c of eligible){const row=btn('',()=>{if(callHistoryCurrent(session,epoch)&&$('modal')?.open&&$('modal-title')?.textContent===title)return chooseHistoryCallContact(c.id);},'call-history-picker');const avatar=node('span',undefined,'avatar');paintAvatar(avatar,(c.name||'?').slice(0,1).toUpperCase(),c.id,c.profile_version,!!c.avatar_present);row.append(avatar,node('span',c.name||uiText('Контакт')));list.append(row);}
  modal(title,...(eligible.length?[list]:[node('p',uiText('Нет подключённых контактов для звонка'))]));
 }
+// Swipe only reveals an action. Exact local identity and explicit Delete
+// activation are required independently of the gesture.
+function bindCallHistorySwipe(row,main,record,session,epoch,name){
+ const WIDTH=96,THRESHOLD=48;
+ let opened=false,gesture=null,suppressUntil=0,deleting=false;
+ const same=r=>r.contact===record.contact&&r.callId===record.callId&&r.created===record.created;
+ const current=()=>callHistoryCurrent(session,epoch)&&!syncTransition&&!document.hidden&&!$('modal')?.open&&!currentCall?.dialog?.open&&row.isConnected!==false&&callHistoryRows.some(same);
+ const reveal=btn('',()=>{if(current())setOpen(!opened);},'call-history-reveal'),remove=btn(uiText('Удалить'),async()=>{
+  if(deleting||!opened||!current())return;deleting=true;
+  try{
+   const d=await api('call-history-delete',{contact:record.contact,callId:record.callId,created:record.created,confirm:true});
+   if(key!==session||syncSession!==epoch)return;
+   if(d?.ok!==true||typeof d.deleted!=='boolean')throw Error(uiText('Не удалось подтвердить удаление записи звонка'));
+   callHistorySequence++;callHistoryRows=callHistoryRows.filter(r=>!same(r));callHistoryLoading=false;callHistoryLoaded=true;callHistoryError=false;callHistorySignature='';callHistoryChecked=0;
+   closeCallHistoryReveal();renderCallHistory();void refreshCallHistory(true);
+   if(d.deleted)toast(uiText('Запись звонка удалена у тебя'));
+  }finally{deleting=false;}
+ },'call-history-delete danger');
+ reveal.title=uiText('Действия записи звонка');reveal.setAttribute('aria-label',reveal.title+' · '+name);reveal.append(typeof createUiGlyph==='function'?createUiGlyph('shell.settings',20)||node('span','⋯'):node('span','⋯'));
+ remove.setAttribute('aria-label',uiText('Удалить из моего журнала звонков')+' · '+name);
+ const controls={close:()=>{gesture=null;setOpen(false);},canDial:()=>{if(Date.now()<suppressUntil)return false;if(opened){setOpen(false);return false;}return current();}};
+ function paint(offset,dragging=false){
+  row.classList?.toggle('call-history-revealed',opened);row.classList?.toggle('call-history-dragging',dragging);row.style?.setProperty('--call-history-shift',String(offset)+'px');
+  reveal.setAttribute('aria-expanded',String(opened));remove.hidden=!opened&&!dragging;remove.disabled=!opened||dragging;remove.setAttribute('aria-hidden',String(!opened||dragging));
+ }
+ function setOpen(on){if(on&&callHistoryReveal!==controls){closeCallHistoryReveal();callHistoryReveal=controls;}else if(!on&&callHistoryReveal===controls)callHistoryReveal=null;opened=on;paint(on?-WIDTH:0);}
+ function finish(e,cancel=false){
+  if(!gesture||e.pointerId!==gesture.id)return;const g=gesture;gesture=null;
+  if(g.locked||g.moved)suppressUntil=Date.now()+450;if(g.locked&&e.cancelable)e.preventDefault();
+  if(!current()){setOpen(false);return;}
+  if(g.locked){const dx=e.clientX-g.x;setOpen(cancel?g.wasOpen:dx<=-THRESHOLD?true:dx>=THRESHOLD?false:g.wasOpen);}
+  else paint(opened?-WIDTH:0);
+  try{if(row.hasPointerCapture?.(e.pointerId))row.releasePointerCapture(e.pointerId);}catch{}
+ }
+ row.onpointerdown=e=>{
+  if(!current()||e.isPrimary===false||(e.pointerType!=='touch'&&e.pointerType!=='pen')||e.button!==0||e.target?.closest?.('.call-history-reveal,.call-history-delete'))return;
+  gesture={id:e.pointerId,x:e.clientX,y:e.clientY,wasOpen:opened,locked:false,moved:false};
+ };
+ row.onpointermove=e=>{
+  if(!gesture||e.pointerId!==gesture.id)return;if(!current()){finish(e,true);return;}const g=gesture,dx=e.clientX-g.x,dy=e.clientY-g.y,ax=Math.abs(dx),ay=Math.abs(dy);
+  if(!g.locked){if(ax>12||ay>12)g.moved=true;if(ay>12&&ay>=ax/1.3){finish(e,true);return;}if(ax<14||ax<=ay*1.3)return;g.locked=true;try{row.setPointerCapture?.(e.pointerId);}catch{}}
+  if(e.cancelable)e.preventDefault();
+  const shift=Math.max(-WIDTH,Math.min(0,(g.wasOpen?-WIDTH:0)+dx));paint(shift,true);
+ };
+ row.onpointerup=e=>finish(e);row.onpointercancel=e=>finish(e,true);// Transferring implicit touch capture from the child button to the row
+ // emits a bubbling lostpointercapture on the child; only loss of our own
+ // capture cancels the drag.
+ row.onlostpointercapture=e=>{if(e.target===row)finish(e,true);};
+ row.onkeydown=e=>{if(e.key==='Escape'&&opened){e.preventDefault();setOpen(false);reveal.focus?.();}else if(e.key==='Delete'&&current()){e.preventDefault();setOpen(true);remove.focus?.();}};
+ row.append(reveal,remove);setOpen(false);return controls;
+}
 function renderCallHistory(){
  if(homeSection!=='calls')return;
  const list=$('call-history-list'),q=$('home-search-input').value.trim().toLocaleLowerCase('ru-RU');
- for(const [value,label] of [['all','Все'],['missed','Пропущенные']]){const filter=$('call-history-'+value);filter.setAttribute('aria-pressed',String(callHistoryFilter===value));filter.setAttribute('aria-label',uiText(label));filter.title=uiText(label);}$('call-history-clear').hidden=!callHistoryRows.length;
+ for(const [value,label] of [['all','Все'],['missed','Пропущенные']]){const filter=$('call-history-'+value);filter.setAttribute('aria-pressed',String(callHistoryFilter===value));filter.setAttribute('aria-label',uiText(label));filter.title=uiText(label);}
  const visible=callHistoryRows.filter(r=>(callHistoryFilter!=='missed'||missedHistoryCall(r))&&(!q||(contacts.find(c=>c.id===r.contact)?.name||'').toLocaleLowerCase('ru-RU').includes(q)));
- const sig=JSON.stringify([callHistoryFilter,q,callHistoryLoaded,callHistoryError,callHistoryLoading,visible,visible.map(r=>{const c=contacts.find(c=>c.id===r.contact);return [c?.name,c?.archived,c?.profile_version,c?.avatar_present,c?.peer];})]);
- if(callHistorySignature===sig)return;callHistorySignature=sig;const scroll=list.scrollTop;list.replaceChildren();
+ const sig=JSON.stringify([callHistoryFilter,q,callHistoryLoaded,callHistoryError,!callHistoryLoaded&&callHistoryLoading,visible,visible.map(r=>{const c=contacts.find(c=>c.id===r.contact);return [c?.name,c?.archived,c?.profile_version,c?.avatar_present,c?.peer];})]);
+ if(callHistorySignature===sig)return;closeCallHistoryReveal();callHistorySignature=sig;const scroll=list.scrollTop;list.replaceChildren();
  if(callHistoryError){list.append(node('p',callHistoryLoaded?uiText('Не удалось обновить журнал'):uiText('Журнал звонков недоступен'),'pending'),btn(uiText('Повторить'),()=>refreshCallHistory(true),'secondary'));}
  if(!visible.length){if(!callHistoryError)list.append(node('p',!callHistoryLoaded&&callHistoryLoading?uiText('Загружаем звонки…'):q?uiText('Звонки не найдены'):callHistoryFilter==='missed'?uiText('Нет подтверждённых пропущенных звонков'):uiText('Пока нет звонков'),'pending'));return;}
  for(const r of visible){
   const c=contacts.find(x=>x.id===r.contact),name=c?.name||uiText('Контакт'),row=node('div',undefined,'call-history-row');
-  const session=key,epoch=syncSession,button=btn('',()=>{if(callHistoryCurrent(session,epoch))return chooseHistoryCallContact(r.contact);},'call-history-main');button.disabled=!c?.peer||!!c.archived;
+  const session=key,epoch=syncSession,button=btn('',()=>{if(callHistoryCurrent(session,epoch)&&row.callHistoryControls?.canDial())return chooseHistoryCallContact(r.contact);},'call-history-main');button.disabled=!c?.peer||!!c.archived;
   const avatar=node('span',undefined,'avatar');paintAvatar(avatar,(name||'?').slice(0,1).toUpperCase(),r.contact,c?.profile_version,!!c?.avatar_present);
   const desc=node('span',undefined,'call-history-desc'),detail=node('small',undefined,missedHistoryCall(r)?'call-history-missed-label':'');
   detail.append(uiIcon(r.mode==='video'?'video':'phone',14),node('span',callHistoryLabel(r)));desc.append(node('strong',name),detail);
-  const date=new Date(r.created),stamp=node('time',date.toLocaleString(uiLocale(),{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}),'call-history-date');stamp.dateTime=date.toISOString();button.append(avatar,desc,stamp);button.setAttribute('aria-label',name+' · '+callHistoryLabel(r)+' · '+(r.mode==='video'?uiText('Видео'):uiText('Аудио')));row.append(button);list.append(row);
+  const date=new Date(r.created),stamp=node('time',date.toLocaleString(uiLocale(),{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}),'call-history-date');stamp.dateTime=date.toISOString();button.append(avatar,desc,stamp);button.setAttribute('aria-label',name+' · '+callHistoryLabel(r)+' · '+(r.mode==='video'?uiText('Видео'):uiText('Аудио')));row.append(button);row.callHistoryControls=bindCallHistorySwipe(row,button,r,session,epoch,name);list.append(row);
  }
  list.scrollTop=scroll;
 }
 function setCallHistoryFilter(value){callHistoryFilter=value==='missed'?'missed':'all';$('call-history-list').scrollTop=0;renderCallHistory();}
-function confirmClearCallHistory(){
- const session=key,epoch=syncSession;
- modal(uiText('Очистить журнал звонков?'),node('p',uiText('Удалится только история звонков на твоём сервере. Переписка, контакты и трафик не изменятся.')),btn(uiText('Очистить'),async()=>{
-  if(key!==session||epoch!==syncSession)return;
-  await api('call-history-clear',{confirm:true});if(key!==session||epoch!==syncSession)return;
-  callHistorySequence++;callHistoryRows=[];callHistoryLoaded=true;callHistoryLoading=false;callHistoryError=false;callHistorySignature='';closeModal();renderCallHistory();void refreshCallHistory(true);toast(uiText('Журнал звонков очищен'));
- },'danger'));
-}
-$('call-history-all').onclick=()=>setCallHistoryFilter('all');$('call-history-missed').onclick=()=>setCallHistoryFilter('missed');$('call-history-clear').onclick=confirmClearCallHistory;
+$('call-history-all').onclick=()=>setCallHistoryFilter('all');$('call-history-missed').onclick=()=>setCallHistoryFilter('missed');
 // One address = one contact card. Distinct federation IDs remain independent conversations.
 function contactConnections(list,peer){return list.filter(c=>c.peer===peer).sort((a,b)=>Number(!!a.archived)-Number(!!b.archived)||(Number(b.last_message_at)||0)-(Number(a.last_message_at)||0)||Number(!!b.e2ee_secure)-Number(!!a.e2ee_secure)||(Number(b.profile_version)||0)-(Number(a.profile_version)||0)||(Number(b.created)||0)-(Number(a.created)||0)||String(a.id).localeCompare(String(b.id)));}
 function uniqueContactCards(list,q,matches){const peers=new Set(list.filter(c=>c.peer).map(c=>c.peer)),cards=[];for(const peer of peers){const links=contactConnections(list,peer);if(links.some(c=>matches(c,q)))cards.push(links[0]);}return cards;}
@@ -3453,7 +3498,7 @@ function invitationEntry(beforeLogin=false){const field=node('input');field.plac
 $('new-compose').onclick=openHomePlus;$('connect').onclick=()=>invitationEntry();$('home-search-input').oninput=filterHomeContacts;$('home-search').onsubmit=e=>{e.preventDefault();filterHomeContacts();};$('clear-search').onclick=clearHomeSearch;$('chat-search-toggle').onclick=toggleChatSearch;$('e2ee-toggle').onclick=()=>void showE2EE();$('chat-search-input').oninput=()=>scheduleChatSearch();$('chat-search-bar').onsubmit=e=>{e.preventDefault();scheduleChatSearch(true);};$('chat-search-close').onclick=()=>{clearChatSearch();void markRead();};$('notification-button').onclick=showNotifications;
 function repoName(raw){const v=raw.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');return /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(v)?v:null;}
 function newerVersion(latest,current){const a=latest.split('.').map(Number),b=current.split('.').map(Number);for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]>b[i];}return false;}
-const CLIENT_VERSION='1.9.210';
+const CLIENT_VERSION='1.9.211';
 // The worker can deploy JS and CSS on different edges momentarily; never rely on an old cached stylesheet.
 let matchingStyleLoad=null;
 function hasMatchingStyles(){try{return getComputedStyle(document.documentElement).getPropertyValue('--svyaz-ui-version').trim()==='svyaz-'+CLIENT_VERSION.replace(/\./g,'-');}catch{return false;}}

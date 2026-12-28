@@ -1099,13 +1099,19 @@ async function mediaOwnerGet(db,contact,id){if(!validId(contact)||!validId(id))r
 const callMonth=()=>new Date().toISOString().slice(0,7);
 // The history is deliberately separate from short-lived signaling: failure to
 // write optional history (e.g. a not-yet-applied migration) must not block calls.
-const CALL_HISTORY_LIMIT=200,CALL_HISTORY_AGE=30*86400000;
+const CALL_HISTORY_LIMIT=200,CALL_HISTORY_AGE=30*86400000,CALL_HISTORY_DELETED_LIMIT=2000;
+const callHistoryDeletedMissing=e=>/no such table:\s*(?:main\.)?call_history_deleted\b/i.test(String(e?.message||e));
+async function pruneCallHistoryDeleted(db,now=Date.now()){await run(db,'DELETE FROM call_history_deleted WHERE deleted_at<?',now-CALL_HISTORY_AGE);}
 async function pruneCallHistory(db,now=Date.now()){
  await run(db,'DELETE FROM call_history WHERE created<? OR rowid NOT IN(SELECT rowid FROM call_history ORDER BY created DESC,rowid DESC LIMIT ?)',now-CALL_HISTORY_AGE,CALL_HISTORY_LIMIT);
 }
 async function recordCallOffer(db,contact,b,direction,now=Date.now()){
  try{
-  await run(db,'INSERT OR IGNORE INTO call_history(contact,call_id,direction,mode,created,signaled_at) VALUES(?,?,?,?,?,?)',contact,b.callId,direction,b.mode,now,direction==='in'?now:null);
+  try{await run(db,'INSERT OR IGNORE INTO call_history(contact,call_id,direction,mode,created,signaled_at) SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM call_history_deleted WHERE contact=? AND call_id=? AND deleted_at>=?)',contact,b.callId,direction,b.mode,now,direction==='in'?now:null,contact,b.callId,now-CALL_HISTORY_AGE);}
+  catch(e){if(!callHistoryDeletedMissing(e))throw e;
+   // Older 0023 schema still records history until additive 0047 arrives.
+   await run(db,'INSERT OR IGNORE INTO call_history(contact,call_id,direction,mode,created,signaled_at) VALUES(?,?,?,?,?,?)',contact,b.callId,direction,b.mode,now,direction==='in'?now:null);
+  }
   await pruneCallHistory(db,now);
  }catch{}
 }
@@ -1122,6 +1128,24 @@ async function recordCallSignalFailure(db,contact,b,now=Date.now()){
 async function getCallHistory(db){
  await pruneCallHistory(db);
  return json({calls:await rows(db,'SELECT contact,call_id AS callId,direction,mode,created,signaled_at,answered_at,connected_at,ended_at,connected_ms,outcome FROM call_history ORDER BY created DESC,rowid DESC LIMIT ?',CALL_HISTORY_LIMIT)});
+}
+async function deleteCallHistoryEntry(db,b){
+ if(!b||Array.isArray(b)||!validId(b.contact)||!validId(b.callId)||!Number.isSafeInteger(b.created)||b.created<0||b.created>8640000000000000||b.confirm!==true||Object.keys(b).length!==4||Object.keys(b).some(k=>!['contact','callId','created','confirm'].includes(k)))return err('Подтверди удаление одной записи звонка',400);
+ const now=Date.now(),cutoff=now-CALL_HISTORY_AGE;
+ try{
+  const result=await db.batch([
+   db.prepare('DELETE FROM call_history_deleted WHERE deleted_at<?').bind(cutoff),
+   db.prepare(`INSERT OR IGNORE INTO call_history_deleted(contact,call_id,deleted_at)
+    SELECT contact,call_id,? FROM call_history WHERE contact=? AND call_id=? AND created=?
+    AND (SELECT count(*) FROM call_history_deleted)<?`).bind(now,b.contact,b.callId,b.created,CALL_HISTORY_DELETED_LIMIT),
+   db.prepare(`DELETE FROM call_history WHERE contact=? AND call_id=? AND created=?
+    AND EXISTS(SELECT 1 FROM call_history_deleted d WHERE d.contact=call_history.contact AND d.call_id=call_history.call_id AND d.deleted_at>=?)`).bind(b.contact,b.callId,b.created,cutoff)
+  ]);
+  const deleted=!!(result[2].meta?.changes??result[2].changes);
+  if(!deleted&&await first(db,'SELECT call_id FROM call_history WHERE contact=? AND call_id=? AND created=?',b.contact,b.callId,b.created))return err('Лимит удалённых записей звонков достигнут',409);
+  // Missing exact identity is a harmless, idempotent no-op, not a bulk action.
+  return json({ok:true,deleted});
+ }catch(e){if(callHistoryDeletedMissing(e))return err('Удаление записи звонка пока недоступно: обнови сервер',409);throw e;}
 }
 async function reportCallHistory(db,b){
  if(!b||!validId(b.contact)||!validId(b.callId)||!['connected','finished'].includes(b.event)||Object.keys(b).some(k=>!['contact','callId','event','outcome','connectedMs'].includes(k)))return err('Неверное наблюдение звонка',400);
@@ -2268,7 +2292,7 @@ async function gmTick(db,origin){
  if(due)await gmAttempt(db,origin,due.group_id);
 }
 
-export default {async scheduled(_event,env,ctx){if(receiverEnabled(env)&&Number.isFinite(_event?.scheduledTime)&&Math.floor(_event.scheduledTime/60000)%1440===0)ctx.waitUntil(pruneReceiverEvents(env.DB,_event.scheduledTime).catch(()=>{}));const profile=await first(env.DB,'SELECT origin FROM settings WHERE id=1');if(profile?.origin)ctx.waitUntil(Promise.allSettled([retryPending(env.DB,profile.origin,true,gmEnabled(env)).then(()=>gmEnabled(env)?gmTick(env.DB,profile.origin):undefined),syncProfiles(env.DB,profile.origin),flushReadReceipts(env.DB,profile.origin),expireCallEvents(env.DB),pruneCallHistory(env.DB)]));},async fetch(r,env,ctx){const url=new URL(r.url),p=url.pathname,db=env.DB;try{
+export default {async scheduled(_event,env,ctx){if(Number.isFinite(_event?.scheduledTime)&&Math.floor(_event.scheduledTime/60000)%1440===0)ctx.waitUntil(pruneCallHistoryDeleted(env.DB,_event.scheduledTime).catch(()=>{}));if(receiverEnabled(env)&&Number.isFinite(_event?.scheduledTime)&&Math.floor(_event.scheduledTime/60000)%1440===0)ctx.waitUntil(pruneReceiverEvents(env.DB,_event.scheduledTime).catch(()=>{}));const profile=await first(env.DB,'SELECT origin FROM settings WHERE id=1');if(profile?.origin)ctx.waitUntil(Promise.allSettled([retryPending(env.DB,profile.origin,true,gmEnabled(env)).then(()=>gmEnabled(env)?gmTick(env.DB,profile.origin):undefined),syncProfiles(env.DB,profile.origin),flushReadReceipts(env.DB,profile.origin),expireCallEvents(env.DB),pruneCallHistory(env.DB)]));},async fetch(r,env,ctx){const url=new URL(r.url),p=url.pathname,db=env.DB;try{
  if(p.startsWith('/ingress/telegram/'))return await telegramReceiverIngress(r,env,url,json,ctx);
  if(p.startsWith('/ingress/'))return await receiverIngress(r,env,url,json);
  if(p==='/qr-lib.js'&&r.method==='GET')return new Response(qrCodeModule,{headers:{...baseHeaders,'Content-Type':'application/javascript; charset=utf-8'}});
@@ -2318,7 +2342,8 @@ export default {async scheduled(_event,env,ctx){if(receiverEnabled(env)&&Number.
  if((['/api/send','/api/call-send','/api/call-usage','/api/call-ack','/api/e2ee-announce','/api/e2ee-confirm','/api/e2ee-legacy','/api/chat-cleanup','/api/gpt','/api/agent'].includes(p)||p.startsWith('/api/media-'))&&validId(b.contact)&&await first(db,'SELECT id FROM contacts WHERE id=? AND archived=1',b.contact))return err('Это архивное подключение',409);if(p==='/api/call-send')return await sendCall(db,url.origin,b);
  if(p==='/api/contact-agent-check')return await agentCheckOwnerSave(db,b);
  if(p==='/api/call-history-report')return await reportCallHistory(db,b);
- if(p==='/api/call-history-clear'){if(b.confirm!==true||Object.keys(b).some(k=>k!=='confirm'))return err('Подтверди очистку журнала',400);await run(db,'DELETE FROM call_history');return json({ok:true});}
+ if(p==='/api/call-history-delete')return await deleteCallHistoryEntry(db,b);
+ if(p==='/api/call-history-clear')return err('Удаляй записи звонков по одной',410);
  if(p==='/api/call-usage')return await callUsage(db,b);
  if(p==='/api/call-ack'){if(!validId(b.contact)||!validId(b.callId)||!['offer','answer','hangup'].includes(b.kind))return err('Неверное событие');await db.batch([db.prepare('INSERT OR IGNORE INTO call_event_markers(contact,call_id,kind,mode,created) SELECT contact,call_id,kind,mode,created FROM call_events WHERE contact=? AND call_id=? AND kind=?').bind(b.contact,b.callId,b.kind),db.prepare('DELETE FROM call_events WHERE contact=? AND call_id=? AND kind=?').bind(b.contact,b.callId,b.kind)]);return json({ok:true});}
  if(p==='/api/gpt-context')return await gptHistoryCandidates(db,b);
